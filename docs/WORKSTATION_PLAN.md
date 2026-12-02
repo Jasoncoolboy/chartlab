@@ -1,4 +1,4 @@
-# ChartLab Workstation: plan and status (approved 2026-12-02; P1-P4 built in v0.5.0)
+# ChartLab Workstation: plan and status (approved 2026-12-02; P1-P4 built in v0.5.0, round 2 in v0.6.0)
 
 Written 2026-12-02 from the owner's request: "go through temp.txt and see if there is anything you can learn or
 enhance on our chartlab tool. Goal: an advanced charting tool that replaces TradingView. Data source: the existing
@@ -145,8 +145,31 @@ of 3,000, the far side dropped), and replay keeps its series moderate, because a
 | Setups + Export | Setups panel (files, Paste, click, `[ ]`, URL), Export to a static page | page tests (an ftmo-clock file opened by URL lands at the right UTC time with zone and position; Export writes a page that opens without errors) |
 | P3 replay | bar / date start, play 0.5-10 /s, step one bar of the active chart or 1-60 min, one cursor for every chart and window; the forming bar on every TF folded from M1 by the server's bins; indicators on revealed bars; setup zone / entry / exit appear only once their time has passed | page cut test: at 4 cursors (the Mondays after both US DST switches, a Sunday, mid-month) and 6 steps from each, 8 charts M5..MN incl. built H2 equal `aggregate_m1` of M1 cut at the cursor, nothing at / after it on a chart; power: the expected bars one minute later differ in > 80 % of the checks |
 | P4 layouts | 1 / 2 / 2v / 1+2 / 3 / 4 / 6 / 8 charts, triads, sync crosshair / time / symbol / replay; extra windows synced by BroadcastChannel | page test: a second window follows the replay cursor and shows the right bars; layouts and crosshair sync looked at in screenshots |
-| P5 | indicators done (ten, parity with pandas); **to do:** sessions (Asia / London / NY), previous day / week high-low, a replay scrub slider | node + parity tests |
+| P5 | indicators (ten, parity with pandas); sessions and previous day / week / month levels, the replay scrub slider and practice trades: v0.6.0, §8 | node + parity tests |
 
-**Next, by value:** sessions and previous day / week levels (P5); a replay scrub slider and practice orders in replay
-walked forward on M1 with priceData costs; reading a drawn zone file from Python (a helper in `pricedata`);
-opening a static spec (`?spec=`) in the workstation; the live feed when the data-feed work starts.
+**Next, by value:** reading a drawn zone file from Python (a helper in `pricedata`); opening a static spec (`?spec=`)
+in the workstation; a live feed for real-time alerts (owner question, §8).
+
+## 8. Round 2 = v0.6.0 (2026-12-03)
+
+Owner, 2026-12-02: finish sessions / previous day-week levels, the replay slider and practice trades; "isnt there any
+way to increase [120,000] or on demand hold more"; "any way to warn user if simultaneous edit on going"; "customization
+to the interface looks ... grids and indicators and maybe even drawings can be toggled on and off. enhance UI UX";
+"an alert system ... send to my telegram or email"; merge into main when complete.
+
+| feature | built | proven by |
+|---|---|---|
+| Server clock and sessions | `core.js`: `serverOffset` (= New York + 7 h, via Intl), `zoneOffset`, `wallToUtc`, `periodEnd`, `SESSIONS`, `sessionWindows`, `sessionBoxes` | node: both 2025-26 server-clock switches, London 08:00 = 08:00Z / 07:00Z across BST, Tokyo, cut test |
+| Previous-period levels | `periodLevels` on D1 / W1 / MN bars; in replay only periods ended by the cursor, and the forming period's prices blanked before they reach it | node: segments + cut test + a planted leak (`now + 1 day`) that must differ; page: levels = priceData D1 / W1 high-low, the forming day never a level |
+| Overlay | one series primitive per chart (session fills under the candles, level lines and alert shapes over them) | screenshots looked at; `WS.debug()` lists boxes / levels |
+| Scrub slider | a window around the start; forward <= 2 days = fold M1, else rebuild | page cut test at four slider moves (forward 5 h, 30 h, back 7 h, forward 6 days) |
+| Practice | `C.Practice` (fills, exits, costs), walks serialised so no M1 bar is walked twice; a backward jump archives the session | node: long market / short limit (target triggers on the ask), gaps, both in one bar, rejects, cut test; page: fill, exit and net R = an independent re-walk on priceData M1 with priceData costs |
+| Alerts | `alerts.py` + `/api/alerts*`; the page's dialog, tab, lines, notification | `test_alerts.py` 15 (engine = brute force on real bars; fake senders); page: a dialog alert, an armed alert fires into the page, a drawing-linked alert follows the drawing |
+| Conflicts | drawing revision (sha256 of the file), 409 + theirs, banner, BroadcastChannel presence | server test (409); page test (banner, merge keeps both, presence notice) |
+| Bars per chart | `capOf()`: 500k / 300k / 200k / 120k by layout, setting to 2 M; pages sized by zoom; Load all | measured: 1.01 KB of JS heap a bar (EURUSD M5, 364,403 bars, 365 MB, 5.5 s), a fully zoomed-out pan ~39 ms a frame; page test: Load all = the feed's whole D1 history |
+
+**Limits and owner questions.** Alerts fire when priceData has the bar: nothing refreshes priceData on a schedule
+(`update_data.py` needs the MT5 terminal closed), so an alert is as late as the last refresh. Real time needs a live
+feed (e.g. the MetaTrader5 package against the running terminal), which the priceData-only rule does not allow
+without the owner's go. Practice uses priceData's default spread (`COST_MODELS`, which priceData recommends), not
+the per-year era estimate.

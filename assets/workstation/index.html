@@ -27,6 +27,7 @@
       <button class="tb" data-style="area" title="Area">Area</button>
     </div>
     <button class="tb" id="btnInd" title="Indicators (/)">Indicators</button>
+    <button class="tb" id="btnView" title="Show / hide: grid, drawings, indicators, sessions, levels, alerts, trades, watermark, legend">View</button>
     <span class="sep"></span>
     <div class="grp seg" id="scaleSeg" title="Price scale">
       <button class="tb" data-scale="0">Lin</button>
@@ -39,12 +40,15 @@
       <button class="tb" data-tz="UTC">UTC</button>
     </div>
     <span class="flex"></span>
+    <button class="tb" id="btnAlert" title="New alert on the active symbol (Alt+A)">&#128276; Alert</button>
     <button class="tb" id="btnLayout" title="Charts on this screen">Layout</button>
     <button class="tb" id="btnSync" title="What the charts share">Sync</button>
     <button class="tb" id="btnReplay" title="Bar replay (Shift+R)">Replay</button>
     <button class="tb" id="btnGoto" title="Go to date (Alt+G)">Go to</button>
     <button class="tb" id="btnExport" title="Freeze this chart as a static ChartLab page">Export</button>
+    <button class="tb" id="btnShot" title="Screenshot of the active chart (PNG)">&#128247;</button>
     <button class="tb" id="btnWindow" title="Open another synced window (second screen)">New window</button>
+    <button class="tb" id="btnSettings" title="Chart settings: theme, colours, grid, crosshair, sessions, levels, data">&#9881;</button>
     <button class="tb" id="btnHelp" title="Keys and notes">?</button>
   </header>
   <div id="main">
@@ -55,6 +59,8 @@
         <button class="tab" data-side="watch">Watchlist</button>
         <button class="tab" data-side="setups">Setups</button>
         <button class="tab" data-side="objects">Objects</button>
+        <button class="tab" data-side="trade" title="Practice trades in replay">Trade</button>
+        <button class="tab" data-side="alerts">Alerts</button>
         <button class="tab" data-side="close" title="Hide the panel">&raquo;</button>
       </div>
       <div class="sidebody" id="sideWatch"></div>
@@ -65,6 +71,8 @@
         <div class="row small muted">Click a setup to show it. [ and ] step through. Files: workspace/setups/*.json</div>
       </div>
       <div class="sidebody" id="sideObjects"></div>
+      <div class="sidebody" id="sideTrade"></div>
+      <div class="sidebody" id="sideAlerts"></div>
     </aside>
   </div>
   <div id="replayBar" class="hide">
@@ -84,7 +92,14 @@
       <option value="300">5 minutes</option><option value="900">15 minutes</option><option value="3600">1 hour</option>
     </select>
     <span id="rpTime" class="muted"></span>
-    <span class="flex"></span>
+    <div class="scrub" title="Drag to move the replay time: forward up to 2 days folds the bars in, further or back rebuilds every chart">
+      <input type="range" id="rpScrub" min="0" max="1000" value="0" disabled>
+      <span id="rpWin" class="muted small"></span>
+    </div>
+    <select id="rpSpan" title="What the slider spans">
+      <option value="auto">500 bars</option><option value="86400">1 day</option><option value="604800">1 week</option>
+      <option value="2592000">1 month</option><option value="7776000">3 months</option><option value="31536000">1 year</option>
+    </select>
     <button class="tb" id="rpExit">Exit replay</button>
   </div>
   <footer id="status">

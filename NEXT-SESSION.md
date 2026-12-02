@@ -1,4 +1,45 @@
-## START HERE: ChartLab Workstation build (branch `workstation-20261202`, started 2026-12-02)
+## START HERE: Workstation round 2 = v0.6.0 (branch `workstation-20261202`, 2026-12-02, IN PROGRESS)
+
+**Owner's request (2026-12-02, second message):** do every "not done yet" item (sessions + previous day / week high-low,
+a replay scrub slider, practice trades in replay); the 120,000-bar cap: "any way to increase it or on demand hold more?";
+two windows editing drawings: "warn the user if a simultaneous edit is going on"; "find all the best and efficient to make
+a charting platform: customization of the interface looks, grids and indicators and drawings toggled on and off, enhance
+UI/UX"; "plan and implement an alert system ... send to my telegram or email or something"; fix the chartlab path in the
+global notes "and all the places"; "once complete this round of enhancements merge into main".
+
+**Plan (docs/WORKSTATION_PLAN.md §8 has the detail):**
+- [x] Paths: `~/.claude/CLAUDE.md` ChartLab line -> `C:\personalCode\tradingProjects`; the same wrong line fixed in 7
+      engulfingCore scripts (bytes replace, CRLF kept, NOT committed there: the owner commits engulfingCore). Memory
+      `windows-path-format` (the `C:\c\` mistake: never hand `/c/...` to a native program).
+- [x] core.js: server clock (= New York + 7 h) and market zones via Intl; sessions (Tokyo / London / NY, local market
+      time, DST-correct); previous day / week / month levels; the practice-trade engine (BID bars, priceData costs).
+      Node tests 17/17 (cut tests + a planted-leak control for the levels).
+- [x] server: drawings revision (409 on a stale save); `alerts.py` (store, engine thread, Telegram / e-mail / webhook);
+      practice journal; pages up to 100k bars, `total` in /api/bars; `commission_line` in /api/costs (= priceData's
+      commission_pips exactly on EURUSD, XAUUSD, USDJPY, EURGBP, BTCUSD). tests/test_alerts.py 15/15 (engine = a
+      brute-force walk on real M1 / H1; fake Telegram / webhook / SMTP, no real message), test_workstation_server 16/16.
+- [x] page (app.js, index.html, ws.css, 2026-12-03): Overlay primitive (session boxes, PD / PW / PM levels, trend-line
+      and zone alert shapes), replay scrub slider, practice panel (walks serialised: no M1 bar walked twice; a backward
+      jump archives the session), alerts UI (dialog, Alerts tab, channels with Send test / Find my chat id, chart lines,
+      notification + sound), conflict banner + presence, look settings + View menu, right-click menu, screenshot,
+      maximise, bars per chart by layout + Load all. Bug found by looking at a screenshot: LWC 5's
+      `logicalToCoordinate` answers 0 for a FRACTIONAL logical index (every box at x = 0); `xOf` interpolates.
+- [x] page tests 11 -> 17 (all pass, ~80 s); screenshots looked at (sessions + levels M15, alerts, light theme +
+      right-click, replay + practice). Measured: 1.01 KB of JS heap a bar (EURUSD M5 364,403 bars = 365 MB, Load all
+      5.5 s, zoomed-out pan ~39 ms a frame).
+- [x] docs: README Workstation (v0.6.0 rows, keys, API), WORKSTATION_PLAN §8, CHANGELOG 0.6.0, `__version__` 0.6.0,
+      project CLAUDE.md, in-page help.
+- [x] full suite: 246 tests OK in 210 s (2026-12-03).
+- [ ] commit on `workstation-20261202` (NOT agents.md,
+      PROJECT_SUMMARY.md, temp.txt, workspace/), push, PR to main, merge (owner asked), pull main, handover.
+
+**Alerts and data:** priceData is the only bar source (owner rule) and has no scheduled refresh, so the alert engine fires
+when new M1 bars land in priceData (it watches the files' mtimes). Real-time alerts need a live feed: a question for the owner.
+
+**Background jobs:** none (the suite runs in the foreground of a session). Tests: `python -m unittest discover -s tests`
+(~3-5 min). **Owner question still open:** a live feed for real-time alerts (priceData-only rule).
+
+## Workstation build, round 1 = v0.5.0 (branch `workstation-20261202`, 2026-12-02, DONE)
 
 **Owner's request (2026-12-02):** "go through temp.txt ... enhance our chartlab tool. Goal: an advanced charting tool that
 replaces TradingView; priceData for now, better data feeds later." Then, on the plan (docs/WORKSTATION_PLAN.md):

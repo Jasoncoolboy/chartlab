@@ -13,7 +13,13 @@ What it proves (each test names its check):
 * drawings are saved per symbol in UTC, come back after a reload and do not move through an MYT <-> UTC switch;
 * a setups file opened by URL shows its setup (zone + position) at the right UTC time, and the position label's net R
   uses priceData's costs;
-* Export writes a static ChartLab page that opens without errors.
+* Export writes a static ChartLab page that opens without errors;
+* v0.6.0: the look settings and the View toggles act on every chart, maximise, a screenshot, the bar cap by layout and
+  Load all; session boxes = the high-low of their bars and the previous day / week levels = priceData's D1 / W1, both
+  causal in replay (the forming day is never a level); the scrub slider keeps replay causal; a practice trade's fill,
+  exit and net R = an independent re-walk of priceData M1 with priceData costs, and a backward jump saves the session;
+  alerts from the page (a line on the chart, an event shown, a drawing-linked alert that follows its drawing); the
+  drawings conflict banner merges both sides, and a presence notice shows.
 
 Skips when the priceData folder, Microsoft Edge or ``websockets`` is missing (node: only the core test).
 """
@@ -475,6 +481,262 @@ class TestWorkstationPage(unittest.TestCase):
         self.b.wait("window.ChartLab && document.querySelector('canvas')", timeout=60)
         self.b.pump(1.0)
         self.no_errors()
+
+    # ------------------------------------------------------------------ round 2 (v0.6.0)
+    def test_09_look_visibility_maximise_screenshot_and_bar_cap(self):
+        self.open()
+        self.b.eval("WS.settings({theme: 'light', up: '#2962ff', scaleSide: 'left'})")
+        self.b.pump(0.3)
+        o = self.b.eval("(function(){var c=WS.cells()[0], o=c.chart.options(); return {bg:o.layout.background.color, "
+                        "left:o.leftPriceScale.visible, right:o.rightPriceScale.visible, up:c.series.options().upColor, "
+                        "light:document.body.classList.contains('light')};})()")
+        self.assertEqual(o, {"bg": "#ffffff", "left": True, "right": False, "up": "#2962ff", "light": True})
+        for key, probe, off in (("grid", "WS.cells()[0].chart.options().grid.vertLines.visible", False),
+                                ("drawings", "WS.cells()[0].dm.drawingsVisible()", False),
+                                ("indicators", "WS.cells()[0].indSeries.length", 0),
+                                ("watermark", "!!WS.cells()[0].wm", False)):
+            on = self.b.eval(probe)
+            self.b.eval(f"WS.toggleShow('{key}', false)")
+            self.b.pump(0.2)
+            self.assertEqual(self.b.eval(probe), off, key)
+            self.b.eval(f"WS.toggleShow('{key}', true)")
+            self.b.pump(0.2)
+            self.assertEqual(self.b.eval(probe), on, key + " back on")
+        self.b.eval("WS.settings({theme: 'dark', up: '#26a69a', scaleSide: 'right'})")
+        shot = self.b.eval("WS.screenshot()")
+        self.assertGreater(shot["w"], 400)
+        self.assertGreater(shot["h"], 300)
+        self.b.eval("WS.setLayout('2')")
+        self.idle()
+        self.b.eval("WS.toggleMax(1)")
+        self.b.pump(0.3)
+        vis = self.b.eval("WS.cells().map(function(c){return c.root.offsetWidth > 0;})")
+        self.assertEqual(vis, [False, True], "only the maximised chart shows")
+        self.b.eval("WS.toggleMax(1)")
+        self.b.pump(0.3)
+        self.assertEqual(self.b.eval("WS.cells().map(function(c){return c.root.offsetWidth > 0;})"), [True, True])
+        self.assertEqual(self.dbg()["cells"][0]["cap"], 300000, "two charts keep 300k bars each")
+        self.b.eval("WS.setLayout('1')")
+        self.idle()
+        self.b.eval("WS.cells()[0].setTF('D1')")
+        self.idle()
+        self.b.eval("WS.loadAll()", timeout=120)
+        self.idle()
+        c = self.dbg()["cells"][0]
+        full = self.feed.bars("EURUSD", "D1", limit=100000)
+        self.assertEqual((c["bars"], c["first"], c["total"], c["moreOld"]), (len(full["t"]), full["t"][0], len(full["t"]), False))
+        self.no_errors()
+
+    def _period_bars(self, sym, tf):
+        b = self.feed.bars(sym, tf, limit=100000)
+        return {t: (h, l) for t, h, l in zip(b["t"], b["h"], b["l"])}, b["t"]
+
+    def test_10_sessions_and_previous_period_levels_are_the_bars_and_causal(self):
+        self.open()
+        self.b.eval("WS.sessions(true)")
+        self.b.wait("WS.debug().cells[0].levels.length > 0", timeout=60)
+        self.idle()
+        c = self.dbg()["cells"][0]
+        B = self.b.eval("(function(){var B=WS.cells()[0].B; return {t:B.t, h:B.h, l:B.l};})()")
+        t = np.array(B["t"])
+        self.assertGreater(len(c["boxes"]), 100)
+        london = [x for x in c["boxes"] if x["id"] == "london"]
+        for x in c["boxes"]:
+            a, b = np.searchsorted(t, x["start"]), np.searchsorted(t, x["end"])
+            self.assertEqual(x["high"], max(B["h"][a:b]), x)
+            self.assertEqual(x["low"], min(B["l"][a:b]), x)
+        for x in london:               # 08:00 London: 07:00Z in summer time, 08:00Z in winter
+            hh = pd.Timestamp(x["start"], unit="s", tz="UTC").tz_convert("Europe/London")
+            self.assertEqual((hh.hour, hh.minute), (8, 0))
+        d1, _ = self._period_bars("EURUSD", "D1")
+        w1, _ = self._period_bars("EURUSD", "W1")
+        kinds = {g["kind"] for g in c["levels"]}
+        self.assertEqual(kinds, {"D1", "W1"}, "PD and PW on H1 (PM is off by default)")
+        for g in c["levels"]:
+            ref = (d1 if g["kind"] == "D1" else w1)[g["src"]]
+            self.assertEqual((g["high"], g["low"]), ref, g)
+            self.assertGreaterEqual(g["from"], g["src"] + (82800 if g["kind"] == "D1" else 6 * 86400))
+        self.assertIsNone(c["levels"][-1]["to"])
+        # replay: only periods complete at the cursor are read; the D1 bar forming at the cursor never is
+        cur = _utc("2026-03-11 14:23")
+        self.b.eval(f"WS.replayTo({cur})", timeout=120)
+        self.b.wait(f"WS.debug().cells[0].levels.length && WS.cells()[0].lv.D1 && WS.cells()[0].lv.D1.cursor === {cur}", timeout=60)
+        self.idle()
+        c = self.dbg()["cells"][0]
+        _, d1t = self._period_bars("EURUSD", "D1")
+        forming = max(x for x in d1t if x <= cur)
+        srcs = [g["src"] for g in c["levels"] if g["kind"] == "D1"]
+        self.assertTrue(srcs and max(srcs) < forming, "the forming day is not a level")
+        self.assertEqual(max(srcs), max(x for x in d1t if x < forming), "yesterday is the newest PD")
+        for g in c["levels"]:
+            self.assertLessEqual(g["from"], cur)
+            if g["to"] is not None:
+                self.assertLessEqual(g["to"], cur)
+        BB = self.b.eval("(function(){var B=WS.cells()[0].B; return {t:B.t, h:B.h, l:B.l};})()")
+        tt = np.array(BB["t"])
+        self.assertLess(tt[-1], cur)
+        for x in c["boxes"]:
+            a, b = np.searchsorted(tt, x["start"]), np.searchsorted(tt, x["end"])
+            self.assertEqual((x["high"], x["low"]), (max(BB["h"][a:b]), min(BB["l"][a:b])), x)
+        self.b.eval("WS.replayExit()")
+        self.idle()
+        self.no_errors()
+
+    def test_11_replay_scrub_slider_moves_the_cursor_causally(self):
+        self.open()
+        power = []
+        cur = _utc("2026-02-10 09:41")
+        self.b.eval(f"WS.replayTo({cur})", timeout=120)
+        self.idle()
+        w = self.b.eval("WS.scrubWindow()")
+        self.assertLessEqual(w["from"], cur)
+        self.assertGreaterEqual(w["to"], cur)
+        for target in (cur + 5 * 3600, cur + 30 * 3600, cur - 7 * 3600, cur + 6 * 86400):
+            target = target // 60 * 60
+            self.b.eval(f"WS.scrubTo({target})", timeout=120)
+            self.b.wait(f"WS.debug().replay.cursor === {target}", timeout=90)
+            self.idle()
+            self._check_replay(target, power)
+        self.b.eval("WS.replayExit()")
+        self.idle()
+        self.no_errors()
+
+    def test_12_practice_trade_is_walked_on_m1_with_pricedata_costs(self):
+        self.open()
+        cur = _utc("2026-02-12 13:07")
+        self.b.eval(f"WS.replayTo({cur})", timeout=120)
+        self.idle()
+        self.b.wait("WS.debug().cells[0].bars > 0", timeout=60)
+        oid = self.b.eval("WS.placeOrder({side: 1, type: 'market', slPips: 8, tpPips: 16})")
+        self.assertEqual(oid, 1)
+        self.b.eval("document.getElementById('rpUnit').value = '3600'")
+        for _ in range(48):
+            self.b.eval("WS.replayStep()", timeout=120)
+            self.idle()
+            if self.dbg()["practice"]["orders"][0]["status"] == "closed":
+                break
+        d = self.dbg()
+        od = d["practice"]["orders"][0]
+        self.assertEqual(od["status"], "closed")
+        self.assertEqual(d["practice"]["at"], d["replay"]["cursor"], "walked to the cursor")
+        # independent re-walk on priceData M1 (BID) with priceData costs
+        cost = self.feed.costs("EURUSD")
+        pip, sp = cost["pip"], cost["spread_pip"] * cost["pip"]
+        fr, u = _m1("EURUSD")
+        i = int(np.searchsorted(u, cur))
+        self.assertEqual(u[i], cur, "the order acts from the M1 bar opening at the cursor")
+        O, H, Lo = fr["Open"].to_numpy(), fr["High"].to_numpy(), fr["Low"].to_numpy()
+        fill = O[i] + sp
+        sl, tp = fill - 8 * pip, fill + 16 * pip
+        self.assertAlmostEqual(od["fill"]["price"], fill, places=9)
+        self.assertEqual(od["fill"]["t"], cur)
+        j, ex, why = i, None, None
+        while ex is None:
+            if Lo[j] <= sl:                     # the stop first when both are inside one bar
+                ex, why = (min(sl, O[j]) if j > i else sl), "stop"
+            elif H[j] >= tp:
+                ex, why = (max(tp, O[j]) if j > i else tp), "target"
+            else:
+                j += 1
+        self.assertEqual(od["exit"]["t"], int(u[j]))
+        self.assertAlmostEqual(od["exit"]["price"], ex, places=9)
+        mkt = 1 + (1 if why == "stop" else 0)
+        comm = cost["commission_line"][0] + cost["commission_line"][1] * fill
+        net = ((ex - fill) / pip - comm - mkt * cost["slippage_pip_per_fill"]) / 8
+        self.assertAlmostEqual(od["netR"], net, places=9)
+        self.assertIn(od["exit"]["reason"], ("stop", "target"))
+        # back in time: the session is saved and a new one starts (a trade cannot be taken twice)
+        self.b.eval(f"WS.replayTo({cur - 3600})", timeout=120)
+        self.idle()
+        self.assertEqual(self.dbg()["practice"]["orders"], [])
+        saved = list((self.ws / "practice").glob("*.json"))
+        self.assertEqual(len(saved), 1)
+        doc = json.loads(saved[0].read_text(encoding="utf-8"))
+        self.assertEqual(doc["stats"]["n"], 1)
+        self.assertAlmostEqual(doc["stats"]["net_r"], net, places=9)
+        self.b.eval("WS.replayExit()")
+        self.idle()
+        self.no_errors()
+
+    def test_13_alerts_from_the_page_lines_events_and_drawing_link(self):
+        (self.ws / "drawings" / "EURUSD.json").unlink(missing_ok=True)
+        self.open()
+        self.b.eval("document.getElementById('btnAlert').click()")
+        self.b.wait("document.getElementById('aGo')", timeout=10)
+        self.b.eval("(function(){document.getElementById('aCond').value='cross_up'; document.getElementById('aPrice').value='9.5';"
+                    "document.getElementById('aGo').click();})()")
+        self.b.wait("WS.debug().alerts.length === 1 && WS.debug().cells[0].alertLines === 1", timeout=20)
+        a = self.dbg()["alerts"][0]
+        self.assertEqual((a["symbol"], a["cond"], a["status"]), ("EURUSD", "cross_up", "active"))
+        # an alert armed in the past (a test only: the page arms from now) fires on the engine's next check and the
+        # page shows it within its 4-second poll
+        fr, u = _m1("EURUSD")
+        since = int(u[-2000])
+        lvl = float(fr["High"].to_numpy()[-2000:].max()) - 0.0001
+        body = json.dumps({"symbol": "EURUSD", "cond": "cross", "geom": {"kind": "level", "price": lvl}, "since": since,
+                           "channels": ["app"]})
+        self.b.eval("fetch('/api/alerts', {method:'POST', headers:{'Content-Type':'application/json'}, body:%s})"
+                    ".then(function(r){return r.json();})" % json.dumps(body))
+        self.b.eval("fetch('/api/alerts/check', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})"
+                    ".then(function(r){return r.json();})")
+        self.b.wait("WS.debug().alertEvents >= 1", timeout=20)
+        self.assertIn("🔔", self.b.eval("document.getElementById('stMsg').textContent"))
+        # a trend-line alert follows its drawing when the drawing moves
+        t2 = int(u[-1]) // 60 * 60
+        self.b.eval("(function(t1,t2){var c=WS.cells()[0], off=WS.debug().off; c.dm.add({kind:'trend-line', points:[{time:t1+off, price:1.0}, {time:t2+off, price:1.2}]});"
+                    "return c.flushDrawings(true);})(%d,%d)" % (t2 - 40 * 3600, t2), timeout=30)
+        did = self.b.eval("WS.cells()[0].exportDrawings().filter(function(d){return d.kind==='trend-line';})[0].id")
+        body = json.dumps({"symbol": "EURUSD", "cond": "cross", "drawing_id": did, "channels": ["app"]})
+        self.b.eval("fetch('/api/alerts', {method:'POST', headers:{'Content-Type':'application/json'}, body:%s}).then(function(){return WS.refreshAlerts();})" % json.dumps(body), timeout=30)
+        self.b.wait("WS.debug().cells[0].alertShapes.length === 1", timeout=20)
+        self.b.eval("(function(){var c=WS.cells()[0], d=c.dm.drawings().filter(function(x){return x.kind==='trend-line';})[0];"
+                    "var p=d.points.map(function(q){return {time:q.time, price:q.price+0.05};}); c.dm.update(Object.assign({}, d, {points:p}));"
+                    "return c.flushDrawings(true);})()", timeout=30)
+        geo = None
+        for _ in range(50):
+            self.b.pump(0.2)
+            al = [x for x in json.loads(self.b.eval("fetch('/api/alerts').then(function(r){return r.text();})"))["alerts"]
+                  if (x.get("drawing") or {}).get("id") == did]
+            geo = al[0]["geom"] if al else None
+            if geo and abs(geo["p1"] - 1.05) < 1e-9:
+                break
+        self.assertAlmostEqual(geo["p1"], 1.05, places=9)
+        self.assertAlmostEqual(geo["p2"], 1.25, places=9)
+        self.no_errors()
+
+    def test_14_drawings_conflict_banner_and_merge(self):
+        (self.ws / "drawings" / "EURUSD.json").unlink(missing_ok=True)
+        self.open()
+        t = self.dbg()["cells"][0]["last"]
+        add = ("(function(t, p){var c=WS.cells()[0], off=WS.debug().off; c.dm.add({kind:'horizontal-line', points:[{time:t+off, price:p}]});"
+               "return c.flushDrawings(true);})(%d, %s)")
+        self.b.eval(add % (t, "1.05"), timeout=30)
+        rev = self.dbg()["cells"][0]["rev"]
+        self.assertTrue(rev and rev != "0")
+        # another window / script saves first
+        theirs = json.loads((self.ws / "drawings" / "EURUSD.json").read_text(encoding="utf-8"))
+        theirs = theirs["drawings"] if isinstance(theirs, dict) else theirs
+        other = dict(theirs[0], id="other-1", points=[{"time": t, "price": 1.07}])
+        r = self.b.eval("fetch('/api/drawings/EURUSD', {method:'PUT', headers:{'Content-Type':'application/json'}, body:%s})"
+                        ".then(function(r){return r.status;})" % json.dumps(json.dumps({"drawings": theirs + [other], "base": rev})))
+        self.assertEqual(r, 200)
+        self.b.eval(add % (t, "1.06"), timeout=30)
+        self.b.wait("WS.debug().cells[0].conflict", timeout=10)
+        self.assertFalse(self.b.eval("WS.cells()[0].banner.classList.contains('hide')"))
+        self.b.eval("WS.cells()[0].banner.querySelector('[data-a=merge]').click()")
+        self.b.wait("!WS.debug().cells[0].conflict", timeout=10)
+        self.idle()
+        self.b.pump(0.5)
+        saved = json.loads((self.ws / "drawings" / "EURUSD.json").read_text(encoding="utf-8"))
+        saved = saved["drawings"] if isinstance(saved, dict) else saved
+        prices = sorted(round(d["points"][0]["price"], 5) for d in saved)
+        self.assertEqual(prices, [1.05, 1.06, 1.07], "both sides kept")
+        self.assertEqual(self.dbg()["cells"][0]["drawings"], 3)
+        # presence: another window editing this symbol shows a notice
+        self.b.eval("new BroadcastChannel('chartlab-ws').postMessage({type:'editing', symbol:'EURUSD', win:'w9'})")
+        self.b.wait("!WS.cells()[0].presence.classList.contains('hide')", timeout=5)
+        # the refused save is the browser's own 409 log line; nothing else may be logged
+        self.assertEqual([e for e in self.b.errors if " 409 " not in e and "409 (Conflict)" not in e], [], "page errors")
 
 
 if __name__ == "__main__":

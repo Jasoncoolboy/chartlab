@@ -100,3 +100,43 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 #mBody .keys b{font-family:Consolas,monospace;color:var(--text)}
 #mBody p{margin:6px 0}
 .txted{position:absolute;z-index:40;min-width:160px}
+/* v0.6.0: light theme, banners, maximise, replay scrub, practice ticket, alerts */
+body.light{--bg:#f0f3fa;--panel:#ffffff;--panel2:#eef1f6;--border:#d6dae3;--text:#131722;--muted:#6a6d78}
+body.light #replayBar{background:#e8eefc}
+body.light #pop,body.light #modal .box{box-shadow:0 6px 24px rgba(0,0,0,.18)}
+button.tb:disabled{opacity:.45;cursor:default}
+button.tb.buy{background:var(--acc);color:#fff;flex:1}
+button.tb.sell{background:#e91e63;color:#fff;flex:1}
+.cell .banner{position:absolute;left:8px;right:80px;top:44px;z-index:8;background:rgba(245,166,35,.14);border:1px solid var(--warn);border-radius:6px;padding:6px 10px;font-size:11px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;backdrop-filter:blur(2px)}
+.cell .banner b{color:var(--warn)}
+.cell .presence{position:absolute;right:80px;bottom:34px;z-index:7;background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:2px 10px;font-size:11px;color:var(--muted);pointer-events:none}
+.cell .legend .l1 .mx{cursor:pointer;color:var(--muted);text-decoration:none;font-weight:400}
+.cell .legend .l1 .mx:hover{color:var(--text)}
+#grid.max{grid-template-columns:1fr!important;grid-template-rows:1fr!important;grid-template-areas:none!important}
+#grid.max .cell:not(.maxed){display:none}
+#grid.max .cell.maxed{grid-area:auto!important}
+#replayBar .scrub{display:flex;align-items:center;gap:6px;flex:1;min-width:160px}
+#rpScrub{flex:1;min-width:120px;padding:0;accent-color:var(--acc)}
+#rpWin{white-space:nowrap}
+.sidebody .hd{padding:8px 8px 3px;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.4px}
+.sidebody .ticket{display:flex;flex-wrap:wrap;gap:4px;padding:2px 8px;align-items:center}
+.sidebody .ticket input{width:70px}
+.sidebody .ticket label{display:flex;gap:3px;align-items:center;color:var(--muted)}
+.sidebody .ticket label input{width:56px}
+.po,.pc,.al,.ev{padding:5px 8px;border-bottom:1px solid rgba(42,46,57,.5);font-size:11px}
+.pc{display:flex;gap:6px;align-items:center}
+.po .d,.pc .d{font-weight:700;margin-right:4px}.d.long{color:var(--up)}.d.short{color:var(--down)}
+.po .pe{display:flex;gap:4px;align-items:center;margin-top:3px;color:var(--muted)}
+.po .pe input{width:76px;font-size:11px;padding:1px 4px}
+.po a,.al a{color:var(--muted);cursor:pointer;margin-left:4px}
+.po a:hover,.al a:hover{color:var(--text)}
+.sidebody b.up,.sidebody .up{color:var(--up)}.sidebody b.dn,.sidebody .dn{color:var(--down)}
+.al{display:flex;gap:6px;align-items:flex-start}
+.al .k{flex:1;cursor:pointer;min-width:0}
+.al i{width:8px;height:8px;border-radius:50%;margin-top:4px;flex:0 0 auto;background:var(--muted)}
+.al i.on{background:var(--warn)}.al i.hit{background:var(--up)}
+.ev{color:var(--text)}
+#mBody .form .sh{grid-column:1;margin-top:8px;color:var(--text)}
+#mBody .ck{display:inline-flex;gap:4px;align-items:center;margin-right:10px;white-space:nowrap}
+#mBody input[type=color]{width:34px;height:22px;padding:0 2px;vertical-align:middle}
+#mBody .lnk,.lnk{color:var(--acc);cursor:pointer;text-decoration:underline}

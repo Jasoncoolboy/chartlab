@@ -17,16 +17,26 @@ API (every time is UTC epoch seconds)::
     GET  /api/bins?symbol&tfs=M15,H1,H4&from&to      M1 bars + each one's bin per timeframe (replay)
     GET  /api/notes?symbol&tf[&check=0]              data notes (priceData's verdict + ChartLab's M1 check)
     GET  /api/costs?symbol[&price]                   priceData costs, all-in pips for 0 / 1 / 2 market fills
-    GET  /api/drawings/{SYMBOL}     PUT same         the drawings saved for a symbol (JSON, times in UTC)
+    GET  /api/drawings/{SYMBOL}     PUT same         the drawings saved for a symbol (JSON, times in UTC) and their
+                                                     revision; a PUT with a stale `base` revision gets 409 + theirs
     GET  /api/layout                PUT same         the saved workstation layout
     GET  /api/setups                                 setup files in workspace/setups
     GET  /api/setups/{name}                          one file, rows normalised to UTC (setups.setups_from_rows)
     POST /api/setups/parse                           {clock, symbol, timeframe, rows} -> the same, for pasted rows
     POST /api/export                                 {symbol, timeframes, from, to, zones, trades, title} -> static page
     GET  /exports/{name}.html                        an exported page
+    GET  /api/alerts                POST same        alerts + the engine's status / make one (alerts.py)
+    PUT  /api/alerts/{id}           DELETE same      pause / resume / edit / remove one
+    GET  /api/alerts/events?since=N                  fired alerts after sequence N (the page polls it)
+    GET  /api/alerts/config         PUT same         channels (Telegram, e-mail, webhook); secrets never sent back
+    POST /api/alerts/test           {channel}        send a test message
+    POST /api/alerts/chats                           Telegram chats that messaged the bot (to find the chat id)
+    POST /api/alerts/check                           check now (the engine also checks every interval_s)
+    GET  /api/practice              PUT /api/practice/{name}   practice-trade journals from replay
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import re
@@ -40,7 +50,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, chart, feeds, pricedata, setups, sources
+from . import __version__, alerts, chart, feeds, pricedata, setups, sources
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -91,9 +101,9 @@ class Workspace:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        for sub in ("drawings", "setups", "exports"):
+        for sub in ("drawings", "setups", "exports", "alerts", "practice"):
             (self.path / sub).mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def file(self, sub: str, name: str, ext: str) -> Path:
         if not NAME.match(name or ""):
@@ -113,6 +123,27 @@ class Workspace:
         with self._lock:
             tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
             tmp.replace(p)
+
+    @staticmethod
+    def rev(p: Path) -> str:
+        """A file's revision: a hash of its bytes ("0" when it does not exist), so an edit from anywhere (another
+        window, another browser, a Python script) changes it."""
+        return hashlib.sha256(p.read_bytes()).hexdigest()[:16] if p.exists() else "0"
+
+    def drawings(self, sym: str) -> tuple:
+        p = self.file("drawings", sym, ".json")
+        with self._lock:
+            return self.read_json(p, []), self.rev(p)
+
+    def put_drawings(self, sym: str, drawings: list, base: str | None) -> tuple:
+        """Save unless the file changed since revision `base` (compare and write under one lock): (ok, rev, theirs)."""
+        p = self.file("drawings", sym, ".json")
+        with self._lock:
+            cur = self.rev(p)
+            if base is not None and base != cur:
+                return False, cur, self.read_json(p, [])
+            self.write_json(p, drawings)
+            return True, self.rev(p), None
 
 
 def _setup_json(s: setups.Setup) -> dict:
@@ -186,7 +217,8 @@ def export_page(feed: feeds.PriceDataFeed, ws: Workspace, req: dict) -> dict:
             "skipped": [t for t in tfs if t not in native]}
 
 
-def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
+def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
+                 engine: alerts.AlertEngine):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"ChartLab/{__version__}"
 
@@ -222,6 +254,8 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
         def _fail(self, exc: Exception):
             if isinstance(exc, HttpError):
                 return self._json({"error": str(exc)}, exc.status)
+            if isinstance(exc, alerts.SendError):
+                return self._json({"error": str(exc)}, 502)
             if isinstance(exc, (feeds.FeedError, sources.ClockError, FileNotFoundError, ValueError)):
                 return self._json({"error": str(exc)}, 400)
             traceback.print_exc()
@@ -289,7 +323,25 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
                     return self._json(feed.costs(_str(q, "symbol", required=True), _str(q, "price")))
                 if path.startswith("/api/drawings/"):
                     sym = feed.symbol_info(path.rsplit("/", 1)[1])["symbol"]
-                    return self._json({"symbol": sym, "drawings": ws.read_json(ws.file("drawings", sym, ".json"), [])})
+                    drawings, rev = ws.drawings(sym)
+                    return self._json({"symbol": sym, "drawings": drawings, "rev": rev})
+                if path == "/api/alerts":
+                    with store.lock:
+                        return self._json({"alerts": json.loads(json.dumps(store.alerts)), "engine": engine.status(),
+                                           "seq": store.seq})
+                if path == "/api/alerts/events":
+                    return self._json({"events": store.events_since(_int(q, "since", 0)), "seq": store.seq})
+                if path == "/api/alerts/config":
+                    return self._json(store.config())
+                if path == "/api/practice":
+                    files = sorted((p.stem for p in (ws.path / "practice").glob("*.json") if NAME.match(p.stem)),
+                                   reverse=True)
+                    return self._json({"files": files, "folder": str(ws.path / "practice")})
+                if path.startswith("/api/practice/"):
+                    p = ws.file("practice", path.rsplit("/", 1)[1], ".json")
+                    if not p.exists():
+                        raise HttpError(404, "no such practice journal")
+                    return self._json(ws.read_json(p, {}))
                 if path == "/api/layout":
                     return self._json({"layout": ws.read_json(ws.path / "layout.json", None)})
                 if path == "/api/setups":
@@ -322,8 +374,24 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
                     drawings = body.get("drawings") if isinstance(body, dict) else body
                     if not isinstance(drawings, list):
                         raise HttpError(400, "drawings must be a list")
-                    ws.write_json(ws.file("drawings", sym, ".json"), drawings)
-                    return self._json({"ok": True, "symbol": sym, "count": len(drawings)})
+                    base = body.get("base") if isinstance(body, dict) else None
+                    ok, rev, theirs = ws.put_drawings(sym, drawings, None if base is None else str(base))
+                    if not ok:
+                        return self._json({"error": f"the {sym} drawings changed elsewhere since this page loaded "
+                                                    "them", "conflict": True, "symbol": sym, "rev": rev,
+                                           "drawings": theirs}, 409)
+                    store.sync_drawings(sym, drawings)
+                    return self._json({"ok": True, "symbol": sym, "count": len(drawings), "rev": rev})
+                if path == "/api/alerts/config":
+                    return self._json(store.set_config(body))
+                if path.startswith("/api/alerts/"):
+                    return self._json({"alert": store.update(path.rsplit("/", 1)[1], body or {})})
+                if path.startswith("/api/practice/"):
+                    if not isinstance(body, dict):
+                        raise HttpError(400, "a practice journal is a JSON object")
+                    p = ws.file("practice", path.rsplit("/", 1)[1], ".json")
+                    ws.write_json(p, body)
+                    return self._json({"ok": True, "path": str(p)})
                 if path == "/api/layout":
                     if not isinstance(body, dict):
                         raise HttpError(400, "a layout is a JSON object")
@@ -347,6 +415,35 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
                     if not isinstance(body, dict):
                         raise HttpError(400, "send {symbol, timeframes, from, to, zones, trades}")
                     return self._json(export_page(feed, ws, body))
+                if path == "/api/alerts":
+                    a = store.create(body, symbol_info=feed.symbol_info,
+                                     drawings_of=lambda sym: ws.drawings(sym)[0])
+                    return self._json({"alert": a})
+                if path == "/api/alerts/check":
+                    return self._json({"fired": engine.check(), "engine": engine.status()})
+                if path == "/api/alerts/test":
+                    ch = (body or {}).get("channel")
+                    if ch not in ("telegram", "email", "webhook"):
+                        raise HttpError(400, "channel must be telegram, email or webhook")
+                    cfg = store.config(raw=True)
+                    text = ("ChartLab test message: alerts can reach you here. "
+                            f"({alerts.fmt_time(alerts._now(), cfg.get('tz') or 'MYT')})")
+                    return self._json({"ok": True, "result": alerts.send(ch, cfg[ch], "ChartLab test message", text,
+                                                                         {"test": True})})
+                if path == "/api/alerts/chats":
+                    return self._json({"chats": alerts.telegram_chats(store.config(raw=True)["telegram"])})
+                raise HttpError(404, "not found")
+            except Exception as exc:                     # noqa: BLE001
+                return self._fail(exc)
+
+        def do_DELETE(self):
+            try:
+                if not (self._host_ok() and self._origin_ok()):
+                    raise HttpError(403, "cross-origin writes are refused")
+                path = urlsplit(self.path).path
+                if path.startswith("/api/alerts/"):
+                    store.delete(path.rsplit("/", 1)[1])
+                    return self._json({"ok": True})
                 raise HttpError(404, "not found")
             except Exception as exc:                     # noqa: BLE001
                 return self._fail(exc)
@@ -354,23 +451,32 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list):
     return Handler
 
 
-def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=None) -> ThreadingHTTPServer:
-    """The server, bound to 127.0.0.1 (``port=0`` picks a free port: ``server.server_address[1]``)."""
+def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=None,
+                alert_engine: bool = True, alert_interval: float | None = None) -> ThreadingHTTPServer:
+    """The server, bound to 127.0.0.1 (``port=0`` picks a free port: ``server.server_address[1]``).
+
+    ``alert_engine=False`` keeps the alert thread off (tests drive ``srv.alert_engine.check()`` themselves)."""
     feed = feed or feeds.PriceDataFeed(root)
     ws = Workspace(Path(workspace) if workspace else DEFAULT_WORKSPACE)
+    store = alerts.AlertStore(ws.path / "alerts")
+    engine = alerts.AlertEngine(feed, store, interval=alert_interval)
     port_ref = [port]
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref))
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine))
     port_ref[0] = srv.server_address[1]
     srv.daemon_threads = True
-    srv.feed, srv.workspace = feed, ws
+    srv.feed, srv.workspace, srv.alert_store, srv.alert_engine = feed, ws, store, engine
+    if alert_engine:
+        engine.start()
     return srv
 
 
 def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: bool = False) -> None:
     srv = make_server(port, root=root, workspace=workspace)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    active = sum(1 for a in srv.alert_store.alerts if a.get("status") == "active")
     print(f"ChartLab Workstation {__version__}: {url}  (data: {srv.feed.name} at {srv.feed.root}; "
-          f"workspace: {srv.workspace.path}). Ctrl+C stops it.", flush=True)
+          f"workspace: {srv.workspace.path}; {active} active alert(s), checked as priceData gets new bars). "
+          "Ctrl+C stops it.", flush=True)
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
@@ -378,6 +484,7 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
     except KeyboardInterrupt:
         pass
     finally:
+        srv.alert_engine.stop()
         srv.server_close()
 
 

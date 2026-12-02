@@ -9,7 +9,26 @@
   var L = window.LightweightCharts, DR = window.LightweightChartsDrawing, C = window.CLCore;
   var QS = new URLSearchParams(location.search);
   var WIN = (QS.get("win") || "main").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "main";
-  var PAGE = 3000, MAX_LOADED = 120000, EDGE = 40, MAGNET_PX = 20;
+  var PAGE = 3000, PAGE_MAX = 100000, EDGE = 40, MAGNET_PX = 20;
+  /** Bars a chart keeps at once (paging drops the far side past it). Auto: by how many charts share the screen; the JS
+   *  heap costs about 1 KB a bar (docs/WORKSTATION_PLAN.md §8). */
+  var CAPS = { auto: null, "120000": 120000, "250000": 250000, "500000": 500000, "1000000": 1000000, "2000000": 2000000 };
+  function capOf() {
+    if (S.barsCap && S.barsCap !== "auto" && CAPS[S.barsCap]) return CAPS[S.barsCap];
+    var n = cells.length || 1;
+    return n <= 1 ? 500000 : n === 2 ? 300000 : n <= 4 ? 200000 : 120000;
+  }
+  var THEMES = {
+    dark: { bg: "#131722", text: "#d1d4dc", grid: "#1b1f2b", border: "#2a2e39", cross: "#758696", label: "#363c4e",
+      wm: "rgba(209,212,220,0.07)", line: "#d1d4dc" },
+    light: { bg: "#ffffff", text: "#131722", grid: "#eef1f6", border: "#d6dae3", cross: "#9598a1", label: "#4c525e",
+      wm: "rgba(19,23,34,0.06)", line: "#131722" }
+  };
+  var LEVEL_STYLE = { D1: { tag: "PD", color: "#f7a21b" }, W1: { tag: "PW", color: "#e91e63" }, MN: { tag: "PM", color: "#00bcd4" } };
+  var LEVEL_MAX_TF = { D1: 4 * 3600, W1: 86400, MN: 7 * 86400 };     // a level shows on timeframes up to this
+  var SHOW = [["grid", "Grid"], ["drawings", "Drawings"], ["indicators", "Indicators"], ["sessions", "Session boxes"],
+    ["levels", "Previous day / week / month high-low"], ["alerts", "Alert lines"], ["trades", "Practice trades"],
+    ["setups", "Setup overlay"], ["watermark", "Watermark"], ["legend", "Legend (OHLC, indicators)"]];
   var QUICK = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"];
   var PAL = ["#2962ff", "#f7a21b", "#e91e63", "#00bcd4", "#9c27b0", "#8bc34a", "#ff5722", "#795548"];
   var STYLES = ["candles", "bars", "hollow", "heikin", "line", "area"];
@@ -64,7 +83,22 @@
   function defaults() {
     return { layout: "1", cells: [cellCfg("EURUSD", "H1")], active: 0, tz: "MYT", magnet: "weak", keepDrawing: false,
       sync: { crosshair: true, time: false, symbol: false, replay: true }, preClean: false, side: "watch",
-      sideOpen: true };
+      sideOpen: true, look: lookDefaults(), show: showDefaults(), sessions: JSON.parse(JSON.stringify(C.SESSIONS)),
+      levels: { D1: true, W1: true, MN: false }, barsCap: "auto", rpSpan: "auto", notify: { desktop: true, sound: true },
+      trade: { type: "market", slPips: "", tpPips: "" } };
+  }
+  function lookDefaults() {
+    return { theme: "dark", up: "#26a69a", down: "#ef5350", bg: "", gridV: true, gridH: true, gridColor: "",
+      crossStyle: 3, font: 11, scaleSide: "right" };
+  }
+  function showDefaults() {
+    return { grid: true, drawings: true, indicators: true, sessions: false, levels: false, alerts: true, trades: true,
+      setups: true, watermark: true, legend: true };
+  }
+  function theme() { return THEMES[S.look.theme] || THEMES.dark; }
+  function hexA(hex, a) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return hex;
+    var n = parseInt(m[1], 16); return "rgba(" + (n >> 16) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
   }
   function cellCfg(symbol, tf, style) {
     return { symbol: symbol, tf: tf, style: style || "candles", scale: 0,
@@ -77,11 +111,15 @@
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function api(path, opts) {
     return fetch(path, opts).then(function (r) {
-      return r.json().then(function (j) { if (!r.ok) throw new Error(j && j.error || ("HTTP " + r.status)); return j; });
+      return r.json().then(function (j) {
+        if (!r.ok) { var e = new Error(j && j.error || ("HTTP " + r.status)); e.status = r.status; e.body = j; throw e; }
+        return j;
+      });
     });
   }
   function put(path, body) { return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   function post(path, body) { return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  function del(path) { return api(path, { method: "DELETE" }); }
   function toast(msg, warn) {
     var m = $("stMsg"); m.textContent = msg; m.style.color = warn ? "var(--warn)" : "";
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { m.textContent = ""; }, warn ? 9000 : 4000);
@@ -120,6 +158,9 @@
     this.legend = el("div", "legend"); this.root.appendChild(this.legend);
     this.busyEl = el("div", "busy hide", "loading…"); this.root.appendChild(this.busyEl);
     this.msgEl = el("div", "msg hide"); this.root.appendChild(this.msgEl);
+    this.banner = el("div", "banner hide"); this.root.appendChild(this.banner);
+    this.presence = el("div", "presence hide"); this.root.appendChild(this.presence);
+    this.alertLines = []; this.tradeLines = []; this.lv = { D1: null, W1: null, MN: null }; this.boxes = []; this.segs = [];
     var self = this;
     this.root.addEventListener("pointerdown", function () { setActive(self.index); }, true);
     this.root.addEventListener("pointerenter", function () { self.hover = true; });
@@ -127,42 +168,77 @@
       self.hover = false;
       if (S.sync.crosshair) { syncCross(self, null, null); broadcast({ type: "cross", t: null }); }
     });
-    this.chart = L.createChart(this.chEl, {
+    this.chEl.addEventListener("contextmenu", function (e) { e.preventDefault(); chartMenu(self, e); });
+    this.chart = L.createChart(this.chEl, Object.assign(chartLook(), {
       autoSize: true,
-      layout: { background: { type: "solid", color: "#131722" }, textColor: "#d1d4dc", fontSize: 11,
-        fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-        panes: { separatorColor: "#2a2e39", separatorHoverColor: "rgba(41,98,255,.35)", enableResize: true } },
-      grid: { vertLines: { color: "#1b1f2b" }, horzLines: { color: "#1b1f2b" } },
-      rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderColor: "#2a2e39", timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 7,
+      timeScale: { borderColor: theme().border, timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 7,
         minBarSpacing: 0.001, enableConflation: true, shiftVisibleRangeOnNewBar: true },
-      crosshair: { mode: S.magnet === "strong" ? 3 : 0, vertLine: { color: "#758696", style: 3, labelBackgroundColor: "#363c4e" },
-        horzLine: { color: "#758696", style: 3, labelBackgroundColor: "#363c4e" } },
       localization: { timeFormatter: function (t) { return C.fmtTime(t, 0); } }
-    });
+    }));
     this.chart.subscribeCrosshairMove(function (p) { self.onCrosshair(p); });
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(function (r) { self.onRange(r); });
     this.chart.subscribeClick(function (p) { self.onClick(p); });
     this.makeSeries();
   }
+  /** Chart options from the look settings (theme, grid, crosshair, font, price-scale side). */
+  function chartLook() {
+    var k = S.look, th = theme(), grid = k.gridColor || th.grid, sw = S.show.grid;
+    return {
+      layout: { background: { type: "solid", color: k.bg || th.bg }, textColor: th.text, fontSize: +k.font || 11,
+        fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+        panes: { separatorColor: th.border, separatorHoverColor: "rgba(41,98,255,.35)", enableResize: true } },
+      grid: { vertLines: { visible: sw && k.gridV !== false, color: grid }, horzLines: { visible: sw && k.gridH !== false, color: grid } },
+      rightPriceScale: { visible: k.scaleSide !== "left", borderColor: th.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      leftPriceScale: { visible: k.scaleSide === "left", borderColor: th.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      timeScale: { borderColor: th.border },
+      crosshair: { mode: S.magnet === "strong" ? 3 : 0,
+        vertLine: { color: th.cross, style: +k.crossStyle, labelBackgroundColor: th.label },
+        horzLine: { color: th.cross, style: +k.crossStyle, labelBackgroundColor: th.label } }
+    };
+  }
+  function scaleId() { return S.look.scaleSide === "left" ? "left" : "right"; }
+  Cell.prototype.applyLook = function () {
+    this.chart.applyOptions(chartLook());
+    var k = S.look, hollow = this.cfg.style === "hollow";
+    if (this.cfg.style === "candles" || hollow || this.cfg.style === "heikin") {
+      this.series.applyOptions({ upColor: hollow ? "rgba(0,0,0,0)" : k.up, downColor: k.down, borderUpColor: k.up, borderDownColor: k.down,
+        wickUpColor: k.up, wickDownColor: k.down });
+    } else if (this.cfg.style === "bars") this.series.applyOptions({ upColor: k.up, downColor: k.down });
+    else if (this.cfg.style === "line") this.series.applyOptions({ color: theme().line });
+    this.series.applyOptions({ priceScaleId: scaleId() });
+    this.paintWatermark();
+    this.rebuildInds();
+  };
+  Cell.prototype.paintWatermark = function () {
+    var on = S.show.watermark, lines = [{ text: this.cfg.symbol, color: theme().wm, fontSize: 56, fontStyle: "bold" },
+      { text: this.cfg.tf + (R ? " · replay" : ""), color: theme().wm, fontSize: 22 }];
+    try {
+      if (!on) { if (this.wm) { this.wm.detach(); this.wm = null; } return; }
+      if (this.wm) this.wm.applyOptions({ lines: lines });
+      else this.wm = L.createTextWatermark(this.chart.panes()[0], { horzAlign: "center", vertAlign: "center", lines: lines });
+    } catch (e) { this.wm = null; }
+  };
   Cell.prototype.sym = function () { return this.cfg.symbol; };
   Cell.prototype.makeSeries = function () {
-    var st = this.cfg.style, o = { priceFormat: priceFormat(this.cfg.symbol), priceLineVisible: true, lastValueVisible: true };
+    var st = this.cfg.style, k = S.look, o = { priceFormat: priceFormat(this.cfg.symbol), priceLineVisible: true,
+      lastValueVisible: true, priceScaleId: scaleId() };
     var saved = null;
     if (this.dm) { saved = this.exportDrawings(); this.dm.destroy(); this.dm = null; }
     if (this.ov) { this.ov.destroy(); this.ov = null; }
     if (this.markers) { try { this.markers.detach(); } catch (e) { /* gone */ } this.markers = null; }
-    if (this.series) this.chart.removeSeries(this.series);
-    if (st === "line") this.series = this.chart.addSeries(L.LineSeries, Object.assign(o, { color: "#d1d4dc", lineWidth: 2 }));
+    if (this.series) { this.clearLines(); this.chart.removeSeries(this.series); }
+    if (st === "line") this.series = this.chart.addSeries(L.LineSeries, Object.assign(o, { color: theme().line, lineWidth: 2 }));
     else if (st === "area") this.series = this.chart.addSeries(L.AreaSeries, Object.assign(o, { lineColor: "#2962ff", topColor: "rgba(41,98,255,.35)", bottomColor: "rgba(41,98,255,0)", lineWidth: 2 }));
-    else if (st === "bars") this.series = this.chart.addSeries(L.BarSeries, Object.assign(o, { upColor: "#26a69a", downColor: "#ef5350", thinBars: false }));
+    else if (st === "bars") this.series = this.chart.addSeries(L.BarSeries, Object.assign(o, { upColor: k.up, downColor: k.down, thinBars: false }));
     else {
       var hollow = st === "hollow";
       this.series = this.chart.addSeries(L.CandlestickSeries, Object.assign(o, {
-        upColor: hollow ? "rgba(0,0,0,0)" : "#26a69a", downColor: "#ef5350", borderUpColor: "#26a69a", borderDownColor: "#ef5350",
-        wickUpColor: "#26a69a", wickDownColor: "#ef5350", borderVisible: true }));
+        upColor: hollow ? "rgba(0,0,0,0)" : k.up, downColor: k.down, borderUpColor: k.up, borderDownColor: k.down,
+        wickUpColor: k.up, wickDownColor: k.down, borderVisible: true }));
     }
     this.series.priceScale().applyOptions({ mode: this.cfg.scale || 0 });
+    this.overlay = new Overlay(this);
+    this.series.attachPrimitive(this.overlay);
     var self = this;
     this.dm = new DR.DrawingManager(this.chart, this.series, {
       magnet: S.magnet === "off" ? "off" : S.magnet, stayInDrawingMode: !!S.keepDrawing, keyboard: false, dragToPlace: true,
@@ -170,7 +246,10 @@
       timeInfo: function () { return { timeZone: "UTC", intraday: tfSec(self.cfg.tf) < 86400 }; },
       formatLabel: function (lb) { return self.formatLabel(lb); }
     });
-    this.dm.on("change", function () { if (!self.suppress) { self.pushUndo(); self.saveDrawings(); } refreshObjects(); });
+    this.dm.on("change", function () {
+      if (!self.suppress) { self.pushUndo(); self.saveDrawings(); announceEditing(self.drawSym); }
+      refreshObjects();
+    });
     this.dm.on("tool", function (k) { if (activeCell() === self) paintTools(k); });
     this.dm.on("textEdit", function (d, pt) { self.editText(d, pt); });
     // The setup overlay gets bar TIMES only: placement needs nothing else, and the plugin's own outcome walk on BID bars
@@ -180,8 +259,11 @@
       timeInfo: function () { return { timeZone: "UTC", intraday: tfSec(self.cfg.tf) < 86400 }; },
       formatLabel: function (lb) { return self.formatLabel(lb, true); } });
     if (saved) this.importDrawings(saved);
+    if (!S.show.drawings) this.dm.setDrawingsVisible(false);
     this.setData(true);
     this.drawSetup();
+    this.paintWatermark();
+    paintAlertLines(this); paintTradeLines(this);
   };
   /** Rebuild the chart's bar array (kept: the drawing plugin reads it on every frame). */
   Cell.prototype.refreshBars = function () { this.lwc = this.lwcBars(); this.tbars = null; return this.lwc; };
@@ -205,6 +287,7 @@
     var lr = keepView ? this.chart.timeScale().getVisibleLogicalRange() : null;
     this.series.setData(this.refreshBars());
     this.rebuildInds();
+    this.computeOverlay();
     if (lr) this.chart.timeScale().setVisibleLogicalRange(lr);
     this.legendBar(null);
   };
@@ -221,8 +304,12 @@
       if (ver !== self.ver) return;
       self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v };
       self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built;
+      self.total = j.total;
       self.series.applyOptions({ priceFormat: priceFormat(self.cfg.symbol) });
+      self.lv = { D1: null, W1: null, MN: null };
       self.setData(false);
+      self.loadLevels();
+      self.paintWatermark(); paintAlertLines(self); paintTradeLines(self);
       if (self.drawSym !== self.cfg.symbol) self.loadDrawings();
       self.drawSetup();
       if (view) self.showRange(view.from, view.to);
@@ -253,32 +340,51 @@
   Cell.prototype.onRange = function (r) {
     if (!r) return;
     var n = this.B.t.length;
-    if (r.from < EDGE && this.moreOld && !this.paging) this.page(-1);
-    else if (!R && r.to > n - EDGE && this.moreNew && !this.paging) this.page(1);
+    if (r.from < EDGE && this.moreOld && !this.paging) this.page(-1, r);
+    else if (!R && r.to > n - EDGE && this.moreNew && !this.paging) this.page(1, r);
     if (R) return;
     if (S.sync.time && !syncing && activeCell() === this) syncTime(this);
   };
-  /** Page older (-1) or newer (+1) bars in, keeping the view on the same bars; drop the far side past MAX_LOADED. */
-  Cell.prototype.page = function (dir) {
+  /** Page older (-1) or newer (+1) bars in, keeping the view on the same bars; drop the far side past the cap. The
+   *  page grows with the zoom (1.5 x the bars on screen, 3,000 .. 100,000), so a zoomed-out chart fills in fast. */
+  Cell.prototype.page = function (dir, r, size) {
     var self = this, B = this.B, ver = this.ver;
-    if (!B.t.length) return;
+    if (!B.t.length) return Promise.resolve();
+    if (this.paging) return this.pagingP.then(function () { return self.page(dir, r, size); });
+    var lim = size || Math.min(PAGE_MAX, Math.max(PAGE, Math.round(r ? (r.to - r.from) * 1.5 : PAGE)));
     this.paging = true; this.setBusy(true);
-    var q = dir < 0 ? "&before=" + B.t[0] + "&limit=" + PAGE : "&after=" + (B.t[B.t.length - 1] + 1) + "&limit=" + PAGE;
-    api(this.url(q)).then(function (j) {
+    var q = dir < 0 ? "&before=" + B.t[0] + "&limit=" + lim : "&after=" + (B.t[B.t.length - 1] + 1) + "&limit=" + lim;
+    return (this.pagingP = api(this.url(q)).then(function (j) {
       if (ver !== self.ver || !j.t.length) { if (dir < 0) self.moreOld = false; else self.moreNew = false; return; }
       var ts = self.chart.timeScale(), lr = ts.getVisibleLogicalRange(), k = j.t.length, keys = ["t", "o", "h", "l", "c", "v"], shift = 0;
       keys.forEach(function (key) { B[key] = dir < 0 ? j[key].concat(B[key]) : B[key].concat(j[key]); });
       if (dir < 0) { self.moreOld = j.more; shift = k; } else self.moreNew = !!j.newer;
-      var extra = R ? 0 : B.t.length - MAX_LOADED;
+      self.total = j.total;
+      var extra = R ? 0 : B.t.length - capOf();
       if (extra > 0) {
         keys.forEach(function (key) { B[key] = dir < 0 ? B[key].slice(0, B.t.length - extra) : B[key].slice(extra); });
         if (dir < 0) self.moreNew = true; else { self.moreOld = true; shift -= extra; }
       }
       self.series.setData(self.refreshBars());
       self.rebuildInds();
+      self.computeOverlay();
       if (lr) ts.setVisibleLogicalRange({ from: lr.from + shift, to: lr.to + shift });
       self.drawSetup();
-    }).catch(function (e) { toast(e.message, true); }).then(function () { self.paging = false; self.setBusy(false); });
+      self.loadLevels();
+      paintStatus();
+    }).catch(function (e) { toast(e.message, true); }).then(function () { self.paging = false; self.setBusy(false); }));
+  };
+  /** Load the whole history of this symbol / timeframe when it fits under the cap (newest first, 100,000 a request). */
+  Cell.prototype.loadAll = function () {
+    var self = this;
+    if (R) { toast("leave replay to load the whole history", true); return Promise.resolve(); }
+    if (this.total > capOf()) { toast(this.cfg.symbol + " " + this.cfg.tf + " has " + this.total.toLocaleString() + " bars, over the " + capOf().toLocaleString() + " a chart keeps (Settings > Data)", true); return Promise.resolve(); }
+    var ver = this.ver;
+    function step() {
+      if (ver !== self.ver || !self.moreOld) { paintStatus(); return null; }
+      return self.page(-1, null, PAGE_MAX).then(step);
+    }
+    return Promise.resolve(step());
   };
   Cell.prototype.fetchNotes = function () {
     var self = this, sym = this.cfg.symbol, tf = this.cfg.tf;
@@ -292,8 +398,8 @@
     var self = this, ch = this.chart;
     this.indSeries.forEach(function (o) { o.series.forEach(function (s) { try { ch.removeSeries(s); } catch (e) { /* gone */ } }); });
     this.indSeries = [];
-    var B = this.B, pane = 1;
-    if (!B.t.length) { this.legendBar(null); return; }
+    var B = this.B, pane = 1, sid = scaleId();
+    if (!B.t.length || !S.show.indicators) { this.legendBar(null); return; }
     this.cfg.inds.forEach(function (ind, k) {
       var def = C.INDICATORS[ind.id]; if (!def) return;
       var outs = def.calc(B, ind.params), own = def.pane === "own", pi = own ? pane++ : 0, list = [];
@@ -301,7 +407,7 @@
         var col = j === 0 ? (ind.color || PAL[k % PAL.length]) : PAL[(k + j + 2) % PAL.length], s;
         var fmt = def.digits != null ? { type: "price", precision: def.digits, minMove: Math.pow(10, -def.digits) } : priceFormat(self.cfg.symbol);
         if (o.histogram) {
-          s = ch.addSeries(L.HistogramSeries, { priceFormat: fmt, priceLineVisible: false, lastValueVisible: false, base: 0 }, pi);
+          s = ch.addSeries(L.HistogramSeries, { priceFormat: fmt, priceLineVisible: false, lastValueVisible: false, base: 0, priceScaleId: sid }, pi);
           var data = [];
           for (var i = 0; i < B.t.length; i++) if (o.values[i] !== null && o.values[i] !== undefined) {
             data.push({ time: B.t[i] + OFF, value: o.values[i], color: o.updown ? (B.c[i] >= B.o[i] ? "rgba(38,166,154,.55)" : "rgba(239,83,80,.55)")
@@ -310,7 +416,8 @@
           s.setData(data);
         } else {
           s = ch.addSeries(L.LineSeries, { color: col, lineWidth: own ? 1.5 : (ind.id === "EMA" || ind.id === "SMA" ? 2 : 1),
-            lineStyle: o.dash ? 2 : 0, priceFormat: fmt, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false }, pi);
+            lineStyle: o.dash ? 2 : 0, priceFormat: fmt, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false,
+            priceScaleId: sid }, pi);
           s.setData(self.points(o.values));
         }
         if (j === 0 && own && def.levels) def.levels.forEach(function (lv) {
@@ -337,14 +444,16 @@
     var B = this.B, n = B.t.length, sym = this.cfg.symbol, self = this;
     var i = idx == null ? n - 1 : idx;
     var h = "<div class='l1'><span class='sy' title='Change symbol'>" + esc(sym) + "</span><span class='tf' title='Change timeframe'>" + esc(this.cfg.tf) +
-      "</span><span class='src'>" + (this.built ? "built from M1 · " : "") + "FTMO BID" + (R ? " · REPLAY" : "") + "</span></div>";
+      "</span><span class='src'>" + (this.built ? "built from M1 · " : "") + "FTMO BID" + (R ? " · REPLAY" : "") + "</span>" +
+      (cells.length > 1 ? "<a class='mx' title='Maximise / restore this chart (Alt+Enter)'>" + (S.max === this.index ? "❐" : "⛶") + "</a>" : "") + "</div>";
+    if (!S.show.legend) i = -1;
     if (i >= 0 && i < n) {
       var ch = B.c[i] - B.o[i], pc = B.o[i] ? ch / B.o[i] * 100 : 0, cls = ch >= 0 ? "up" : "dn";
       h += "<div class='ohlc'><span>O <b class='" + cls + "'>" + fmtP(B.o[i], sym) + "</b></span><span>H <b class='" + cls + "'>" + fmtP(B.h[i], sym) +
         "</b></span><span>L <b class='" + cls + "'>" + fmtP(B.l[i], sym) + "</b></span><span>C <b class='" + cls + "'>" + fmtP(B.c[i], sym) +
         "</b></span><span class='" + cls + "'>" + (ch >= 0 ? "+" : "") + pc.toFixed(2) + "%</span></div>";
     }
-    this.indSeries.forEach(function (o, k) {
+    if (S.show.legend) this.indSeries.forEach(function (o, k) {
       var p = o.ind.params, args = Object.keys(p).map(function (key) { return p[key]; }).join(" ");
       var vals = o.outs.map(function (s) {
         var v = i >= 0 ? s.values[i] : null;
@@ -357,6 +466,7 @@
     this.legend.innerHTML = h;
     this.legend.querySelector(".sy").onclick = function () { setActive(self.index); $("symIn").focus(); $("symIn").select(); };
     this.legend.querySelector(".tf").onclick = function (e) { setActive(self.index); tfMenu(e.target); };
+    var mx = this.legend.querySelector(".mx"); if (mx) mx.onclick = function () { toggleMax(self.index); };
     Array.prototype.forEach.call(this.legend.querySelectorAll(".ind a"), function (a) {
       a.onclick = function () {
         var k = +a.parentNode.dataset.k, ind = self.cfg.inds[k];
@@ -426,9 +536,10 @@
     var self = this, sym = this.cfg.symbol;
     this.flushDrawings();
     if (this.drawSym !== sym) { this.drawSym = null; this.importDrawings([]); }
-    api("/api/drawings/" + sym).then(function (j) {
+    return api("/api/drawings/" + sym).then(function (j) {
       if (self.cfg.symbol !== sym) return;
-      self.importDrawings(j.drawings); self.drawSym = sym; self.undo = [JSON.stringify(j.drawings)]; self.redo = [];
+      self.importDrawings(j.drawings); self.drawSym = sym; self.drawRev = j.rev; self.undo = [JSON.stringify(j.drawings)]; self.redo = [];
+      self.hideBanner();
     }).catch(function (e) { toast("drawings: " + e.message, true); });
   };
   Cell.prototype.saveDrawings = function () {
@@ -436,16 +547,64 @@
     clearTimeout(this.dTimer);
     this.dTimer = setTimeout(function () { self.flushDrawings(); }, 400);
   };
-  Cell.prototype.flushDrawings = function () {
-    if (!this.dTimer) return;
+  /** Save the drawings with the revision they were loaded at: if the file changed since (another window, another
+   *  browser, a script), the server refuses with 409 and the banner offers keep mine / load theirs / merge. */
+  Cell.prototype.flushDrawings = function (force) {
+    if (!this.dTimer && !force) return Promise.resolve();
     clearTimeout(this.dTimer); this.dTimer = null;
     var self = this, sym = this.drawSym, list = this.exportDrawings();
-    if (!sym) return;
-    put("/api/drawings/" + sym, { drawings: list }).then(function () {
-      cells.forEach(function (c) { if (c !== self && c.drawSym === sym) c.importDrawings(list); });
-      broadcast({ type: "drawings", symbol: sym });
-    }).catch(function (e) { toast("drawings not saved: " + e.message, true); });
+    if (!sym || this.conflict) return Promise.resolve();
+    return put("/api/drawings/" + sym, { drawings: list, base: this.drawRev || "0" }).then(function (j) {
+      self.drawRev = j.rev;
+      cells.forEach(function (c) { if (c !== self && c.drawSym === sym) { c.importDrawings(list); c.drawRev = j.rev; } });
+      broadcast({ type: "drawings", symbol: sym, rev: j.rev });
+      if (ALERTS.list.some(function (a) { return a.drawing && a.symbol === sym; })) refreshAlerts();   // the server moved them
+    }).catch(function (e) {
+      if (e.status === 409 && e.body && e.body.conflict) self.showConflict(e.body);
+      else toast("drawings not saved: " + e.message, true);
+    });
   };
+  Cell.prototype.hideBanner = function () { this.conflict = null; this.banner.classList.add("hide"); this.banner.innerHTML = ""; };
+  Cell.prototype.showConflict = function (body) {
+    var self = this, sym = body.symbol, mine = this.exportDrawings(), theirs = body.drawings || [];
+    this.conflict = body;
+    this.banner.innerHTML = "<b>⚠ " + esc(sym) + " drawings changed elsewhere</b> (another window, browser or script) since this chart loaded them. " +
+      "Yours: " + mine.length + ", theirs: " + theirs.length + ". <button class='tb' data-a='mine'>Keep mine</button>" +
+      "<button class='tb' data-a='theirs'>Load theirs</button><button class='tb' data-a='merge'>Merge both</button>";
+    this.banner.classList.remove("hide");
+    Array.prototype.forEach.call(this.banner.querySelectorAll("button"), function (b) {
+      b.onclick = function () {
+        var a = b.dataset.a, list = a === "mine" ? mine : a === "theirs" ? theirs : mergeDrawings(theirs, mine);
+        self.conflict = null; self.drawRev = body.rev; self.banner.classList.add("hide");
+        self.importDrawings(list); self.pushUndo();
+        if (a !== "theirs") self.flushDrawings(true);
+        else { cells.forEach(function (c) { if (c !== self && c.drawSym === sym) { c.importDrawings(list); c.drawRev = body.rev; } }); }
+        toast(a === "mine" ? "kept your drawings" : a === "theirs" ? "loaded the other drawings" : "merged: " + list.length + " drawings");
+      };
+    });
+  };
+  /** Theirs plus mine; the same drawing (same id) on both sides: mine. */
+  function mergeDrawings(theirs, mine) {
+    var ids = {}, out = [];
+    mine.forEach(function (d) { ids[d.id] = true; });
+    theirs.forEach(function (d) { if (!ids[d.id]) out.push(d); });
+    return out.concat(mine);
+  }
+  var lastAnnounce = 0;
+  /** Tell the other windows this one is editing a symbol's drawings (they show a notice on that symbol's charts). */
+  function announceEditing(sym) {
+    if (!sym || Date.now() - lastAnnounce < 1500) return;
+    lastAnnounce = Date.now();
+    broadcast({ type: "editing", symbol: sym });
+  }
+  function showPresence(sym, win) {
+    cells.forEach(function (c) {
+      if (c.cfg.symbol !== sym) return;
+      c.presence.textContent = "✎ " + sym + " drawings are being edited in window " + win + "; saves are checked, so nothing is lost silently";
+      c.presence.classList.remove("hide");
+      clearTimeout(c.presTimer); c.presTimer = setTimeout(function () { c.presence.classList.add("hide"); }, 6000);
+    });
+  }
   Cell.prototype.pushUndo = function () {
     var cur = JSON.stringify(this.exportDrawings());
     if (this.undo[this.undo.length - 1] !== cur) { this.undo.push(cur); if (this.undo.length > 200) this.undo.shift(); this.redo = []; }
@@ -512,8 +671,9 @@
   Cell.prototype.drawSetup = function () {
     if (!this.ov) return;
     this.ov.clear();
-    if (this.markers) { this.markers.setMarkers([]); }
-    var s = this.setup, B = this.B; if (!s || !B.t.length || s.symbol && s.symbol !== this.cfg.symbol) return;
+    this.setupMarks = [];
+    this.paintMarkers();
+    var s = this.setup, B = this.B; if (!s || !B.t.length || s.symbol && s.symbol !== this.cfg.symbol || !S.show.setups) return;
     var now = R ? R.cursor : Infinity, sec = tfSec(this.cfg.tf), self = this;
     if (s.trigger_time > now) return;
     (s.zones || []).forEach(function (z) {
@@ -540,8 +700,154 @@
       color: s.dir === "long" ? "#26a69a" : "#ef5350", shape: s.dir === "long" ? "arrowUp" : "arrowDown", text: s.dir === "long" ? "Buy" : "Sell" });
     if (s.exit_time != null && s.exit_time <= now) mk.push({ time: this.snap(s.exit_time) + OFF, position: s.dir === "long" ? "aboveBar" : "belowBar",
       color: "#d1d4dc", shape: "circle", text: "Exit" + (s.net != null ? " " + fmtNet(s) : "") });
+    this.setupMarks = mk;
+    this.paintMarkers();
+  };
+  /** Series markers: the shown setup's entry / exit and the practice trades' fills / exits on this symbol. */
+  Cell.prototype.paintMarkers = function () {
+    if (!this.series) return;
+    var mk = (this.setupMarks || []).concat(S.show.trades ? practiceMarks(this) : []);
     mk.sort(function (a, b) { return a.time - b.time; });
-    if (!this.markers) this.markers = L.createSeriesMarkers(this.series, mk); else this.markers.setMarkers(mk);
+    if (!this.markers) { if (mk.length) this.markers = L.createSeriesMarkers(this.series, mk); }
+    else this.markers.setMarkers(mk);
+  };
+
+  // -------------------------------------------------------------- overlay: sessions, previous-period levels, alert shapes
+  /** One series primitive per chart, painted in the chart's own render pass (so it stays on its prices and times
+   *  through zoom, pan, scale drags and timeframe switches). Session fills go under the candles, lines over them. */
+  function Overlay(cell) { this.cell = cell; }
+  Overlay.prototype.attached = function (p) { this.requestUpdate = p.requestUpdate; };
+  Overlay.prototype.detached = function () { this.requestUpdate = null; };
+  Overlay.prototype.updateAllViews = function () { };
+  Overlay.prototype.paneViews = function () {
+    var self = this;
+    if (!this.views) this.views = [
+      { zOrder: function () { return "bottom"; }, renderer: function () { return { draw: function (t) { self.draw(t, true); } }; } },
+      { zOrder: function () { return "top"; }, renderer: function () { return { draw: function (t) { self.draw(t, false); } }; } }];
+    return this.views;
+  };
+  Overlay.prototype.redraw = function () { if (this.requestUpdate) this.requestUpdate(); };
+  /** The x of UTC time t: a bar's left edge at its open; inside a gap (a weekend) the next bar's edge. */
+  Cell.prototype.xOf = function (t) {
+    var T = this.B.t, n = T.length, step = tfSec(this.cfg.tf), i = C.lastAtOrBefore(T, t), lg;
+    if (!n) return null;
+    if (i < 0) lg = (t - T[0]) / step;
+    else if (i >= n - 1) lg = n - 1 + (t - T[n - 1]) / step;
+    else lg = i + Math.min(1, (t - T[i]) / step);
+    // logicalToCoordinate takes whole bars only (LWC 5 answers 0 for a fraction): interpolate between two
+    var ts = this.chart.timeScale(), k = Math.floor(lg - 0.5), x0 = ts.logicalToCoordinate(k), x1 = ts.logicalToCoordinate(k + 1);
+    if (x0 === null || x1 === null) return null;
+    return x0 + (lg - 0.5 - k) * (x1 - x0);
+  };
+  Overlay.prototype.draw = function (target, under) {
+    var c = this.cell;
+    if (!c.B.t.length) return;
+    target.useMediaCoordinateSpace(function (scope) {
+      var ctx = scope.context, W = scope.mediaSize.width, H = scope.mediaSize.height, s = c.series;
+      ctx.save();
+      ctx.font = "10px -apple-system,Segoe UI,Roboto,sans-serif";
+      if (under) {
+        var lastEnd = c.B.t[c.B.t.length - 1] + tfSec(c.cfg.tf);
+        (c.boxes || []).forEach(function (b) {
+          var x0 = c.xOf(b.start), x1 = c.xOf(b.done ? b.end : Math.min(b.end, lastEnd)), y0 = s.priceToCoordinate(b.high), y1 = s.priceToCoordinate(b.low);
+          if (x0 === null || x1 === null || y0 === null || y1 === null || x1 < 0 || x0 > W) return;
+          ctx.fillStyle = hexA(b.color, 0.09); ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+          ctx.strokeStyle = hexA(b.color, 0.55); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+          ctx.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0), Math.round(y1 - y0));
+          if (x1 - x0 > 34) { ctx.fillStyle = hexA(b.color, 0.9); ctx.fillText(b.name, x0 + 3, y0 - 3); }
+        });
+        (c.alertShapes || []).forEach(function (a) {
+          if (a.geom.kind !== "zone") return;
+          var y0 = s.priceToCoordinate(a.geom.high), y1 = s.priceToCoordinate(a.geom.low);
+          if (y0 === null || y1 === null) return;
+          ctx.fillStyle = "rgba(245,166,35,0.08)"; ctx.fillRect(0, y0, W, y1 - y0);
+        });
+      } else {
+        ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
+        (c.segs || []).forEach(function (g) {
+          var x0 = c.xOf(g.from), x1 = g.to === null ? W : c.xOf(g.to), st = LEVEL_STYLE[g.kind];
+          if (x0 === null || x1 === null || x1 < 0 || x0 > W) return;
+          [["H", g.high], ["L", g.low]].forEach(function (p) {
+            var y = s.priceToCoordinate(p[1]); if (y === null || y < -2 || y > H + 2) return;
+            y = Math.round(y) + 0.5;
+            ctx.strokeStyle = hexA(st.color, 0.8); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(Math.min(x1, W), y); ctx.stroke();
+            if (g.last) { ctx.fillStyle = st.color; ctx.fillText(st.tag + p[0] + " " + fmtP(p[1], c.cfg.symbol), Math.max(x0, 4) + 3, y - 3); }
+          });
+        });
+        (c.alertShapes || []).forEach(function (a) {
+          var g = a.geom; ctx.strokeStyle = a.status === "active" ? "#f5a623" : "rgba(245,166,35,0.4)"; ctx.setLineDash([6, 4]);
+          if (g.kind === "line") {
+            // the path the server checks: the line's value at each bar's open, linear in TIME (alerts.level_at), so
+            // across a weekend it bends away from the drawn line, which is straight in bars
+            var ts = c.chart.timeScale(), lr = ts.getVisibleLogicalRange(), T = c.B.t, n = T.length, step = tfSec(c.cfg.tf);
+            if (!lr || g.t2 === g.t1) return;
+            var i0 = Math.max(0, Math.floor(lr.from) - 1), i1 = Math.ceil(lr.to) + 1, first = true, lab = null;
+            ctx.beginPath();
+            for (var i = i0; i <= i1; i++) {
+              var t = i < n ? T[i] : T[n - 1] + (i - n + 1) * step, x = ts.logicalToCoordinate(i);
+              var y = s.priceToCoordinate(g.p1 + (g.p2 - g.p1) * (t - g.t1) / (g.t2 - g.t1));
+              if (x === null || y === null) continue;
+              if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+              if (lab === null && x > 40) lab = [x, y];
+            }
+            ctx.stroke();
+            if (lab) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, lab[0], Math.max(12, Math.min(H - 4, lab[1] - 5))); }
+          } else if (g.kind === "zone") {
+            [g.high, g.low].forEach(function (p) {
+              var y = s.priceToCoordinate(p); if (y === null) return;
+              ctx.beginPath(); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(W, Math.round(y) + 0.5); ctx.stroke();
+            });
+            var yt = s.priceToCoordinate(g.high); if (yt !== null) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, 6, yt - 4); }
+          }
+        });
+      }
+      ctx.restore();
+    });
+  };
+  /** Session boxes and level segments for the bars on the chart (and, in replay, only from what is revealed). */
+  Cell.prototype.computeOverlay = function () {
+    var step = tfSec(this.cfg.tf), B = this.B, n = B.t.length;
+    this.boxes = S.show.sessions && step <= 3600 && n ? C.sessionBoxes(B, S.sessions, step) : [];
+    var segs = [], now = R && R.cursor != null ? R.cursor : (n ? B.t[n - 1] + step : 0), first = n ? B.t[0] : 0, self = this;
+    if (S.show.levels && n) ["D1", "W1", "MN"].forEach(function (kind) {
+      var P = self.lv[kind];
+      if (!S.levels[kind] || !P || step > LEVEL_MAX_TF[kind]) return;
+      var list = C.periodLevels(P, kind, now).filter(function (g) { return g.to === null || g.to > first; });
+      if (list.length) list[list.length - 1].last = true;
+      segs = segs.concat(list);
+    });
+    this.segs = segs;
+    this.alertShapes = S.show.alerts ? ALERTS.list.filter(function (a) {
+      return a.symbol === self.cfg.symbol && a.geom.kind !== "level" && (a.status === "active" || a.status === "paused");
+    }) : [];
+    if (this.overlay) this.overlay.redraw();
+  };
+  /** The D1 / W1 / MN bars behind the previous-period levels. In replay only those that opened before the cursor are
+   *  fetched, and the prices of one still forming at the cursor are blanked here, so they cannot be drawn. */
+  Cell.prototype.loadLevels = function () {
+    var self = this, B = this.B, step = tfSec(this.cfg.tf);
+    if (!S.show.levels || !B.t.length) return;
+    ["D1", "W1", "MN"].forEach(function (kind) {
+      if (!S.levels[kind] || step > LEVEL_MAX_TF[kind] || SYMS[self.cfg.symbol].timeframes.indexOf(kind) < 0) return;
+      var have = self.lv[kind], cur = R && R.cursor != null ? R.cursor : null, need = B.t[0] - (kind === "MN" ? 70 : kind === "W1" ? 16 : 5) * 86400;
+      // live: fetched once (older history pages in -> fetched again); replay: again once the cursor completes a period
+      if (have && have.from <= need && (cur === null ? have.cursor === null : have.cursor !== null && cur >= have.cursor && cur < have.nextEnd)) return;
+      if (have && have.pending === (cur === null ? "live" : cur)) return;
+      var key = cur === null ? "live" : cur;
+      self.lv[kind] = Object.assign(have || { t: [], h: [], l: [], from: Infinity, cursor: -1, nextEnd: 0 }, { pending: key });
+      var q = cur !== null ? "&before=" + cur + "&limit=" + PAGE_MAX : "&after=" + need + "&limit=" + PAGE_MAX;
+      api("/api/bars?symbol=" + self.cfg.symbol + "&tf=" + kind + (S.preClean ? "&pre_clean=1" : "") + q).then(function (j) {
+        var P = { t: j.t, h: j.h.slice(), l: j.l.slice(), from: need, cursor: cur, nextEnd: Infinity };
+        if (cur !== null) {
+          var a = C.lowerBound(P.t, need), forming = false;
+          P.t = P.t.slice(a); P.h = P.h.slice(a); P.l = P.l.slice(a);
+          for (var i = 0; i < P.t.length; i++) if (C.periodEnd(kind, P.t[i]) > cur) { P.h[i] = NaN; P.l[i] = NaN; forming = true; P.nextEnd = Math.min(P.nextEnd, C.periodEnd(kind, P.t[i])); }
+          if (!forming) P.nextEnd = cur + 3600;                   // between periods (a weekend): look again in an hour
+        }
+        if (!(R && R.cursor != null ? R.cursor === cur : cur === null)) { if (self.lv[kind]) self.lv[kind].pending = null; return; }
+        self.lv[kind] = P; self.computeOverlay();
+      }).catch(function () { if (self.lv[kind]) self.lv[kind].pending = null; });
+    });
   };
   Cell.prototype.showSetup = function (s) {
     this.setup = s;
@@ -689,7 +995,7 @@
       });
       toast("Magnet: " + S.magnet + (S.magnet === "weak" ? " (snaps within " + MAGNET_PX + " px of a high / low / close)" : ""));
     } else if (a === "keep") { S.keepDrawing = !S.keepDrawing; cells.forEach(function (x) { x.dm.setStayInDrawingMode(S.keepDrawing); }); }
-    else if (a === "hide") { var v = !c.dm.drawingsVisible(); cells.forEach(function (x) { x.dm.setDrawingsVisible(v); }); }
+    else if (a === "hide") toggleShow("drawings");
     else if (a === "undo") c.undoStep(true);
     else if (a === "redo") c.undoStep(false);
     else if (a === "clear") { if (confirm("Remove every drawing on " + c.cfg.symbol + "?")) { c.dm.clear(); } }
@@ -732,7 +1038,10 @@
     Array.prototype.forEach.call(document.querySelectorAll("#side .tab"), function (t) { t.classList.toggle("on", t.dataset.side === S.side); });
     $("sideWatch").classList.toggle("on", S.side === "watch"); $("sideSetups").classList.toggle("on", S.side === "setups");
     $("sideObjects").classList.toggle("on", S.side === "objects");
-    if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects(); else loadSetupFiles();
+    $("sideTrade").classList.toggle("on", S.side === "trade"); $("sideAlerts").classList.toggle("on", S.side === "alerts");
+    if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects();
+    else if (S.side === "trade") paintPractice(); else if (S.side === "alerts") { paintAlerts(); refreshAlerts(); }
+    else loadSetupFiles();
   }
   var WATCH = {};
   function paintWatch() {
@@ -958,8 +1267,14 @@
     if (m.type === "cross" && S.sync.crosshair) { syncCross(null, m.t, m.symbol ? m.price : null); }
     else if (m.type === "symbol" && S.sync.symbol) cells.forEach(function (c) { c.setSymbol(m.symbol); });
     else if (m.type === "drawings") cells.forEach(function (c) {
-      if (c.drawSym === m.symbol && !c.dTimer) { c.drawSym = null; c.loadDrawings(); }
+      if (c.drawSym === m.symbol && !c.dTimer && !c.conflict && c.drawRev !== m.rev) { c.drawSym = null; c.loadDrawings(); }
     });
+    else if (m.type === "editing") showPresence(m.symbol, m.win);
+    else if (m.type === "alerts") refreshAlerts();
+    else if (m.type === "look") {
+      S.look = Object.assign(lookDefaults(), m.look); S.sessions = m.sessions || S.sessions; S.levels = m.levels || S.levels;
+      applyLookAll(); scheduleSave();
+    }
     else if (m.type === "replay" && S.sync.replay) {
       if (m.cursor == null) { if (R) replayExit(true); }
       else if (!R || R.cursor == null) replayTo(m.cursor, true);
@@ -969,13 +1284,17 @@
   function help() {
     modal("ChartLab Workstation", "<div class='keys'>" + [["Alt+G", "go to a date"], ["Alt+R", "back to the latest bars"], ["Esc", "cursor; cancel a drawing"],
       ["Del / Backspace", "remove the selected drawing"], ["Ctrl+Z / Ctrl+Y", "undo / redo drawings"], ["/", "indicators"], ["Shift+R", "replay"],
+      ["Shift+B / Shift+S", "replay: practice buy / sell (Trade tab)"], ["Alt+A", "new alert"], ["Alt+Enter", "maximise / restore the active chart"],
+      ["Right-click", "alert at a price, line, orders in replay, screenshot, show / hide"],
       ["Space", "replay: play / pause"], ["Shift+→", "replay: one step"], ["[ and ]", "previous / next setup"], ["← →", "pan one bar"],
       ["+ / −", "zoom"], ["Shift (drawing)", "45° / square, magnet off"], ["Ctrl (drawing)", "invert the magnet; Ctrl+drag clones"]].map(function (k) {
       return "<b>" + k[0] + "</b><span>" + k[1] + "</span>"; }).join("") + "</div>" +
       "<p class='muted'>Bars: priceData only (FTMO BID, server clock converted to UTC), the verified-clean years from 2022. Built timeframes (M2..H12) are " +
       "binned from M1 on the FTMO server clock. A chart is a picture, not evidence: nothing here checks a system for look-ahead.</p>" +
       "<p class='muted'>Drawings: workspace/drawings/&lt;SYMBOL&gt;.json (UTC). Setups: workspace/setups/*.json. Exports: workspace/exports/. " +
-      "Position tools add the net R after priceData's FTMO costs (market entry: the target pays 1 market fill, the stop 2).</p>");
+      "Position tools add the net R after priceData's FTMO costs (market entry: the target pays 1 market fill, the stop 2).</p>" +
+      "<p class='muted'>Alerts are checked by the server on priceData M1 BID bars, so they fire when priceData gets the bar " +
+      "(update_data.py), with this page closed too. Practice trades: workspace/practice/. Alert settings: workspace/alerts/ (git-ignored).</p>");
   }
 
   // ------------------------------------------------------------------ replay (one UTC cursor for every chart)
@@ -994,14 +1313,20 @@
     toast("Replay: click a bar to start there, or type a date");
     cells.forEach(function (c) { c.legendBar(null); });
   }
-  function replayStart(t) { return replayTo(Math.floor(t / 60) * 60, false); }
-  /** Jump every chart to cursor t (UTC seconds, minute aligned): fresh buffers, every chart rebuilt. */
+  function replayStart(t) {
+    var p = replayTo(Math.floor(t / 60) * 60, false);
+    R.anchor = R.cursor; R.win = null; paintReplay();             // the scrub slider centres on the start
+    return p;
+  }
+  /** Jump every chart to cursor t (UTC seconds, minute aligned): fresh buffers, every chart rebuilt. Practice trades
+   *  walk the skipped bars (forward) or start a new session (backward). */
   function replayTo(t, fromRemote) {
     if (!R) { R = { cursor: null, picking: false, playing: false, buf: {}, timer: null, gen: 0 }; $("replayBar").classList.remove("hide"); }
     replayPause();
     R.cursor = Math.floor(t / 60) * 60; R.buf = {}; R.gen++; R.picking = false;
     $("rpPick").classList.remove("armed");
     var jobs = cells.map(function (c) { return replayAddCell(c); });
+    if (PR) jobs.push(practiceJump(R.cursor));
     paintReplay();
     if (!fromRemote && S.sync.replay) broadcast({ type: "replay", cursor: R.cursor });
     return Promise.all(jobs);
@@ -1057,6 +1382,7 @@
         replayAdvanceCell(c, cur);
         c.series.applyOptions({ priceFormat: priceFormat(c.cfg.symbol) });
         c.setData(false); c.drawSetup(); c.showLatestReplay();
+        c.loadLevels(); c.paintWatermark(); paintAlertLines(c); paintTradeLines(c);
         if (c.drawSym !== c.cfg.symbol) c.loadDrawings();
         c.fetchNotes(); paintHeader();
       });
@@ -1122,12 +1448,15 @@
           for (var i = Math.max(0, n0 - 1); i < bars.length; i++) c.series.update(bars[i]);
           c.rebuildInds();
         }
-        c.drawSetup();
+        c.drawSetup(); c.computeOverlay(); c.loadLevels();
       });
       var big = Object.keys(R.buf).some(function (k) { var b = R.buf[k]; return b && !b.then && b.m.t.length > BUF_MAX; });
       paintReplay();
       if (!fromRemote && S.sync.replay) broadcast({ type: "replay", cursor: R.cursor });
-      if (big) return replayTo(R.cursor, true);                      // start a fresh, small buffer
+      var cur = R.cursor;
+      return (PR ? practiceAdvance(cur) : Promise.resolve()).then(function () {
+        if (big && R && R.cursor === cur) return replayTo(cur, true);   // start a fresh, small buffer
+      });
     }).catch(function (e) { toast("replay: " + e.message, true); replayPause(); })
       .then(function () { if (R) R.stepping = false; });
   }
@@ -1147,12 +1476,636 @@
   function replayExit(fromRemote) {
     if (!R) return;
     replayPause(); R = null;
+    if (PR) {                                                       // practice lives only in replay: save and close it
+      if (PR.seq) { practiceSave(true); toast("practice session saved: workspace/practice/" + PR.name + ".json"); }
+      PR = null; paintPractice();
+    }
     $("replayBar").classList.add("hide");
     cells.forEach(function (c) { c.fold = null; c.load(null); });
     if (!fromRemote && S.sync.replay) broadcast({ type: "replay", cursor: null });
   }
   function paintReplay() {
     $("rpTime").textContent = R && R.cursor != null ? "at " + C.fmtTime(R.cursor, OFF) + " " + S.tz + " (bars opening before it are shown)" : "";
+    if (R) paintScrub();
+    paintPractice();
+  }
+
+  // ------------------------------------------------------------------ replay scrub slider
+  /** The slider spans a window around where the replay started (a quarter before, three quarters after): 500 bars of
+   *  the active chart, or the span picked. Dragging jumps the cursor there: forward up to two days by folding the M1
+   *  bars in (practice trades walk them too), further or backwards by rebuilding every chart at the new cursor. */
+  function scrubWindow() {
+    if (!R || R.cursor == null) return null;
+    var span = S.rpSpan && S.rpSpan !== "auto" ? +S.rpSpan : Math.max(6 * 3600, 500 * tfSec(activeCell().cfg.tf));
+    if (R.win && R.win.span === span && R.cursor >= R.win.from && R.cursor <= R.win.to) return R.win;
+    var a = R.win ? R.cursor : (R.anchor != null ? R.anchor : R.cursor);
+    R.win = { from: Math.floor((a - span * 0.25) / 60) * 60, to: Math.floor((a + span * 0.75) / 60) * 60, span: span };
+    return R.win;
+  }
+  function paintScrub() {
+    var w = scrubWindow(), s = $("rpScrub");
+    s.disabled = !w; if (!w) { $("rpWin").textContent = ""; return; }
+    if (!R.scrubbing) s.value = String(Math.round((R.cursor - w.from) / (w.to - w.from) * 1000));
+    $("rpWin").textContent = C.fmtTime(w.from, OFF) + " … " + C.fmtTime(w.to, OFF);
+  }
+  function paintScrubLabel() {
+    if (R && R.scrubbing && scrubWindow()) $("rpTime").textContent = "to " + C.fmtTime(scrubTarget(), OFF) + " " + S.tz + " …";
+  }
+  function scrubTarget() {
+    var w = scrubWindow(); return Math.floor((w.from + (+$("rpScrub").value) / 1000 * (w.to - w.from)) / 60) * 60;
+  }
+  function scrubApply(t, done) {
+    if (!R) return;
+    R.scrubPending = t; if (done) R.scrubDone = true;
+    if (R.scrubBusy) return;
+    (function next() {
+      if (!R) return;
+      if (R.scrubPending == null) { if (R.scrubDone) { R.scrubbing = false; R.scrubDone = false; paintReplay(); } return; }
+      var target = R.scrubPending; R.scrubPending = null; R.scrubBusy = true;
+      var p = target === R.cursor ? Promise.resolve() : (target > R.cursor && target - R.cursor <= 2 * DAY ? replayStep(target) : replayTo(target));
+      p.then(function () { if (R) R.scrubBusy = false; next(); }, function () { if (R) R.scrubBusy = false; next(); });
+    })();
+  }
+
+  // ------------------------------------------------------------------ practice trades (replay only)
+  /*
+   * PR = the practice session: one C.Practice book per symbol (each with that symbol's priceData costs), PR.at = the
+   * cursor up to which every book has been walked (all M1 bars opening before it). An order placed at cursor T acts
+   * from the M1 bar opening at T, the first one not shown yet. Going back in time archives the session (its journal
+   * is saved in workspace/practice) and starts a new one: a trade cannot be taken twice.
+   */
+  var PR = null;
+  function practiceNew(reason) {
+    if (PR && PR.seq) practiceSave(true);
+    var d = new Date(), name = "practice_" + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "_" + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+    PR = { name: name, created: Math.floor(Date.now() / 1000), books: {}, seq: 0, at: R && R.cursor != null ? R.cursor : null, costs: {} };
+    if (reason) toast("practice: " + reason + "; a new session starts (the last one is saved in workspace/practice)", true);
+    paintPractice(); cells.forEach(function (c) { paintTradeLines(c); c.paintMarkers(); });
+  }
+  function p2(n) { return n < 10 ? "0" + n : "" + n; }
+  function liveOrder(o) { return o.status === "pending" || o.status === "open" || o.status === "closing"; }
+  function practiceOrders() {
+    var out = []; if (!PR) return out;
+    Object.keys(PR.books).forEach(function (s) { out = out.concat(PR.books[s].orders); });
+    return out.sort(function (a, b) { return a.id - b.id; });
+  }
+  function book(sym) {
+    if (PR.books[sym]) return PR.books[sym];
+    var c = COSTS[sym], info = SYMS[sym];
+    var cost = { pip: info.pip, spread: c.spread_pip, slip: c.slippage_pip_per_fill || 0, comm: c.commission_line || [c.commission_pip, 0] };
+    PR.costs[sym] = cost;
+    return (PR.books[sym] = new C.Practice(cost));
+  }
+  /** The last revealed BID close of `sym` (from the replay buffer, else the chart). */
+  function lastPrice(sym) {
+    var b = R && R.buf[sym];
+    if (b && !b.then && R.cursor != null) { var i = C.lastAtOrBefore(b.m.t, R.cursor - 60); if (i >= 0) return b.m.c[i]; }
+    for (var k = 0; k < cells.length; k++) if (cells[k].cfg.symbol === sym && cells[k].B.t.length) return cells[k].B.c[cells[k].B.c.length - 1];
+    return null;
+  }
+  function atrPips(c) {
+    var B = c.B, n = B.t.length, pip = (SYMS[c.cfg.symbol] || {}).pip; if (n < 20 || !pip) return null;
+    var a = C.atr(B.h.slice(-200), B.l.slice(-200), B.c.slice(-200), 14), v = a[a.length - 1];
+    return v ? Math.max(1, Math.round(2 * v / pip * 10) / 10) : null;
+  }
+  function placeOrder(side, type, price, opt) {
+    if (!R || R.cursor == null) { toast("practice trades run in replay: start one first (Shift+R)", true); return null; }
+    var c = activeCell(), sym = c.cfg.symbol;
+    if (!COSTS[sym] || !COSTS[sym].commission_line) { loadCosts(sym, true); toast("loading " + sym + " costs, try again in a moment", true); return null; }
+    if (!PR) practiceNew();
+    if (PR.walking) { toast("practice: still walking the last step, try again in a moment", true); return null; }
+    if (PR.at == null || PR.at < R.cursor) PR.at = R.cursor;          // nothing live (or nothing walked yet)
+    type = type || ($("trType") && $("trType").value) || "market";
+    var slP = opt && opt.slPips != null ? +opt.slPips : parseFloat($("trSl") ? $("trSl").value : "");
+    var tpP = opt && opt.tpPips != null ? +opt.tpPips : parseFloat($("trTp") ? $("trTp").value : "");
+    if (!(slP > 0)) slP = atrPips(c);
+    var o = { id: PR.seq + 1, symbol: sym, side: side, type: type, slPips: slP, tpPips: tpP > 0 ? tpP : null, at: R.cursor };
+    if (type !== "market") o.price = price != null ? +price : parseFloat($("trPrice") ? $("trPrice").value : "");
+    try { book(sym).place(o); } catch (e) { toast("practice: " + e.message, true); return null; }
+    PR.seq = o.id;
+    if ($("trType")) { S.trade = { type: $("trType").value, slPips: $("trSl").value, tpPips: $("trTp").value }; scheduleSave(); }
+    toast("#" + o.id + " " + (side > 0 ? "buy" : "sell") + " " + type + (type !== "market" ? " at " + fmtP(o.price, sym) : "") +
+      " placed: it acts from the next M1 bar (" + C.fmtTime(R.cursor, OFF) + ")");
+    practiceChanged();
+    return o.id;
+  }
+  function practiceChanged() {
+    paintPractice(); cells.forEach(function (c) { paintTradeLines(c); c.paintMarkers(); }); practiceSave();
+  }
+  /** Walk every book's live orders over the M1 bars opening in [PR.at, to). Walks run one after another (each reads
+   *  PR.at when it starts), so overlapping steps and jumps never walk a bar twice. */
+  function practiceAdvance(to) {
+    if (!PR) return Promise.resolve();
+    var pr = PR;
+    pr.walking = (pr.walking || 0) + 1;
+    pr.chain = (pr.chain || Promise.resolve()).then(function () { return walk(pr, to); })
+      .catch(function (e) { toast("practice: " + e.message, true); })
+      .then(function () { pr.walking--; });
+    return pr.chain;
+  }
+  function walk(pr, to) {
+    if (PR !== pr || pr.at == null || to <= pr.at) return null;
+    var from = pr.at, syms = Object.keys(pr.books).filter(function (s) { return pr.books[s].orders.some(liveOrder); });
+    if (!syms.length) { pr.at = to; paintPractice(); return null; }
+    return Promise.all(syms.map(function (sym) {
+      return practiceBars(sym, from, to).then(function (m) {
+        if (PR !== pr) return 0;
+        var bk = pr.books[sym], ev = [];
+        for (var i = 0; i < m.t.length; i++) if (m.t[i] >= from && m.t[i] < to) ev = ev.concat(bk.bar(sym, { t: m.t[i], o: m.o[i], h: m.h[i], l: m.l[i], c: m.c[i] }));
+        ev.forEach(function (e) { practiceToast(sym, bk.get(e.id), e); });
+        return ev.length;
+      });
+    })).then(function (n) {
+      if (PR !== pr) return;
+      pr.at = to;
+      if (n.some(function (x) { return x; })) practiceChanged(); else paintPractice();
+    });
+  }
+  function practiceBars(sym, a, b) {
+    var buf = R && R.buf[sym];
+    if (buf && !buf.then && buf.from <= a && buf.to >= b) {
+      var m = buf.m, i = C.lowerBound(m.t, a), j = C.lowerBound(m.t, b);
+      return Promise.resolve({ t: m.t.slice(i, j), o: m.o.slice(i, j), h: m.h.slice(i, j), l: m.l.slice(i, j), c: m.c.slice(i, j) });
+    }
+    var out = { t: [], o: [], h: [], l: [], c: [] };
+    function chunk(from) {
+      if (from >= b) return Promise.resolve(out);
+      var to = Math.min(b, from + 60 * DAY);
+      return api("/api/range?symbol=" + sym + "&tf=M1&from=" + from + "&to=" + to + (S.preClean ? "&pre_clean=1" : "")).then(function (j) {
+        ["t", "o", "h", "l", "c"].forEach(function (k) { pushAll(out[k], j[k]); });
+        return chunk(to);
+      });
+    }
+    return chunk(a);
+  }
+  function practiceToast(sym, od, e) {
+    var name = "#" + od.id + " " + (od.side > 0 ? "long" : "short") + " " + sym;
+    if (e.type === "fill") toast(name + " filled at " + fmtP(e.price, sym) + " (" + C.fmtTime(e.t, OFF) + ")");
+    else if (e.type === "exit") toast(name + " " + e.reason + " at " + fmtP(e.price, sym) + ": " + (od.netR >= 0 ? "+" : "") + od.netR.toFixed(2) + "R net", od.netR < 0);
+    else toast(name + " rejected: " + e.reason, true);
+  }
+  /** Jumps: forward = walk the bars skipped; back before the walked time = archive the session. */
+  function practiceJump(to) {
+    if (!PR) return Promise.resolve();
+    var pr = PR;
+    return (pr.chain || Promise.resolve()).then(function () {      // after any walk still running
+      if (PR !== pr || pr.at == null || to === pr.at) return null;
+      if (to < pr.at) {
+        if (practiceOrders().length) practiceNew("replay went back before " + C.fmtTime(pr.at, OFF));
+        else pr.at = to;
+        return null;
+      }
+      return practiceAdvance(to);
+    });
+  }
+  function practiceStats() { return C.Practice.prototype.stats.call({ orders: practiceOrders() }); }
+  var prSaveTimer = null;
+  function practiceSave(now) {
+    if (!PR || !PR.seq) return;
+    clearTimeout(prSaveTimer);
+    var go = function () {
+      var st = practiceStats(), snap = PR;
+      return put("/api/practice/" + snap.name, { name: snap.name, created: snap.created, walked_to: snap.at,
+        costs: snap.costs, note: "Practice in replay on priceData M1 BID bars with priceData costs (ChartLab workstation). " +
+          "Times UTC epoch seconds.", orders: practiceOrders(), stats: { n: st.n, wins: st.wins, win_rate: st.winRate,
+          net_r: st.netR, net_pips: st.netPips, pf: isFinite(st.pf) ? st.pf : null, max_dd_r: st.maxDD } })
+        .catch(function (e) { toast("practice journal not saved: " + e.message, true); });
+    };
+    if (now) go(); else prSaveTimer = setTimeout(go, 800);
+  }
+  function paintPractice() {
+    var w = $("sideTrade"); if (!w || S.side !== "trade" || !S.sideOpen) return;
+    var f = document.activeElement;                                 // typing in the ticket: repaint when it is left
+    if (f && w.contains(f) && (f.tagName === "INPUT" || f.tagName === "SELECT")) {
+      if (!f.dataset.repaint) { f.dataset.repaint = "1"; f.addEventListener("blur", function () { setTimeout(paintPractice, 0); }, { once: true }); }
+      return;
+    }
+    var c = activeCell(), sym = c ? c.cfg.symbol : "", live = R && R.cursor != null, px = lastPrice(sym), cost = COSTS[sym];
+    var sp = cost && SYMS[sym] ? cost.spread_pip * SYMS[sym].pip : 0, dflt = c ? atrPips(c) : null;
+    var h = "<div class='row small'>" + (live ? "<b>" + esc(sym) + "</b>&nbsp;bid " + fmtP(px, sym) + " · ask " + fmtP(px != null ? px + sp : null, sym) +
+      " <span class='muted'>(spread " + (cost ? cost.spread_pip : "?") + " pips)</span>" : "<span class='muted'>Practice trades run in replay (Shift+R). Orders fill on the next M1 bar with priceData's FTMO costs.</span>") + "</div>";
+    h += "<div class='ticket'><select id='trType'><option value='market'>Market</option><option value='limit'>Limit</option><option value='stop'>Stop</option></select>" +
+      "<input id='trPrice' placeholder='price' title='Limit / stop price'>" +
+      "<label>SL <input id='trSl' placeholder='" + (dflt ? dflt : "pips") + "' title='Stop, pips from the fill (empty: 2 x ATR14)'></label>" +
+      "<label>TP <input id='trTp' placeholder='pips' title='Target, pips from the fill (empty: none)'></label></div>" +
+      "<div class='row'><button class='tb buy' id='trBuy'" + (live ? "" : " disabled") + ">Buy</button><button class='tb sell' id='trSell'" + (live ? "" : " disabled") + ">Sell</button></div>";
+    var orders = practiceOrders(), open = orders.filter(liveOrder), done = orders.filter(function (o) { return !liveOrder(o); }).reverse();
+    if (open.length) h += "<div class='hd'>Open and pending</div>" + open.map(function (o) {
+      var f = o.status === "open" || o.status === "closing", m = f && lastPrice(o.symbol) != null ? PR.books[o.symbol].mark(o, lastPrice(o.symbol)) : null;
+      return "<div class='po' data-id='" + o.id + "'><span class='d " + (o.side > 0 ? "long" : "short") + "'>" + (o.side > 0 ? "L" : "S") + "</span>#" + o.id + " " + esc(o.symbol) +
+        " " + (f ? "@ " + fmtP(o.fill.price, o.symbol) : o.type + " " + fmtP(o.price, o.symbol)) +
+        (m ? " <b class='" + (m.r >= 0 ? "up" : "dn") + "'>" + (m.r >= 0 ? "+" : "") + m.r.toFixed(2) + "R</b>" : " <span class='muted'>" + o.status + "</span>") +
+        "<div class='pe'>SL <input data-k='sl' value='" + (o.sl != null ? fmtP(o.sl, o.symbol) : o.slPips + "p") + "'" + (o.sl == null ? " disabled" : "") + ">" +
+        " TP <input data-k='tp' value='" + (o.tp != null ? fmtP(o.tp, o.symbol) : (o.tpPips ? o.tpPips + "p" : "")) + "'" + (o.sl == null ? " disabled" : "") + ">" +
+        (f ? "<a data-a='be' title='Stop to the fill price'>BE</a>" : "") + "<a data-a='x'>" + (f ? "Close" : "Cancel") + "</a></div></div>";
+    }).join("");
+    var st = practiceStats();
+    if (st.n) h += "<div class='hd'>Closed: " + st.n + " · win " + Math.round(st.winRate * 100) + "% · <b class='" + (st.netR >= 0 ? "up" : "dn") + "'>" +
+      (st.netR >= 0 ? "+" : "") + st.netR.toFixed(2) + "R</b> · " + st.netPips.toFixed(1) + " pips · PF " + (st.pf === Infinity ? "∞" : st.pf != null ? st.pf.toFixed(2) : "—") +
+      " · max DD " + st.maxDD.toFixed(2) + "R</div>";
+    h += done.slice(0, 60).map(function (o) {
+      var r = o.status === "closed" ? (o.netR >= 0 ? "+" : "") + o.netR.toFixed(2) + "R" : o.status;
+      return "<div class='pc'><span class='d " + (o.side > 0 ? "long" : "short") + "'>" + (o.side > 0 ? "L" : "S") + "</span>#" + o.id + " " + esc(o.symbol) + " " +
+        (o.exit ? o.exit.reason + " " + C.fmtTime(o.exit.t, OFF) : "") + "<span class='flex'></span><b class='" + (o.netR >= 0 ? "up" : "dn") + "'>" + r + "</b></div>";
+    }).join("");
+    h += "<div class='row small muted'>" + (PR ? "Journal: workspace/practice/" + esc(PR.name) + ".json" : "") + "</div>" +
+      "<div class='row'><button class='tb' id='trNew'>New session</button><span class='flex'></span><span class='muted small'>Shift+B buy · Shift+S sell</span></div>";
+    var keep = { type: S.trade.type, sl: S.trade.slPips, tp: S.trade.tpPips };
+    var prev = $("trType") ? { type: $("trType").value, sl: $("trSl").value, tp: $("trTp").value, price: $("trPrice").value } : null;
+    w.innerHTML = h;
+    $("trType").value = prev ? prev.type : keep.type || "market"; $("trSl").value = prev ? prev.sl : keep.sl || ""; $("trTp").value = prev ? prev.tp : keep.tp || "";
+    if (prev) $("trPrice").value = prev.price; else if (px != null) $("trPrice").value = fmtP(px, sym);
+    $("trPrice").classList.toggle("hide", $("trType").value === "market");
+    $("trType").onchange = function () { $("trPrice").classList.toggle("hide", $("trType").value === "market"); if (!$("trPrice").value && px != null) $("trPrice").value = fmtP(px, sym); };
+    $("trBuy").onclick = function () { placeOrder(1); };
+    $("trSell").onclick = function () { placeOrder(-1); };
+    $("trNew").onclick = function () { if (!PR || !practiceOrders().length || confirm("Start a new practice session? This one is saved.")) practiceNew(); };
+    Array.prototype.forEach.call(w.querySelectorAll(".po"), function (r) {
+      var id = +r.dataset.id, o = practiceOrders().filter(function (x) { return x.id === id; })[0]; if (!o) return;
+      Array.prototype.forEach.call(r.querySelectorAll("input"), function (inp) {
+        inp.onchange = function () {
+          var v = inp.value.trim() === "" ? null : parseFloat(inp.value);
+          if (inp.dataset.k === "sl" && !(v > 0)) { toast("a stop is required", true); paintPractice(); return; }
+          if (inp.dataset.k === "sl") PR.books[o.symbol].modify(id, v); else PR.books[o.symbol].modify(id, null, v);
+          practiceChanged();
+        };
+      });
+      Array.prototype.forEach.call(r.querySelectorAll("a"), function (a) {
+        a.onclick = function () {
+          if (a.dataset.a === "be") PR.books[o.symbol].modify(id, o.fill.price);
+          else PR.books[o.symbol].close(id);
+          if (a.dataset.a === "x" && o.status === "closing") toast("#" + id + " closes at the next M1 open (step the replay)");
+          practiceChanged();
+        };
+      });
+    });
+  }
+  /** Entry / stop / target lines of this symbol's live orders. */
+  function paintTradeLines(c) {
+    (c.tradeLines || []).forEach(function (pl) { try { c.series.removePriceLine(pl); } catch (e) { /* gone */ } });
+    c.tradeLines = [];
+    if (!PR || !S.show.trades) return;
+    practiceOrders().forEach(function (o) {
+      if (o.symbol !== c.cfg.symbol || !liveOrder(o)) return;
+      var f = o.fill ? o.fill.price : o.price, tag = "#" + o.id + " " + (o.side > 0 ? "Buy" : "Sell");
+      if (f != null) c.tradeLines.push(c.series.createPriceLine({ price: f, color: o.side > 0 ? "#2962ff" : "#e91e63", lineWidth: 1, lineStyle: o.fill ? 0 : 2, axisLabelVisible: true, title: tag + (o.fill ? "" : " " + o.type) }));
+      if (o.sl != null) c.tradeLines.push(c.series.createPriceLine({ price: o.sl, color: "#ef5350", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "SL #" + o.id }));
+      if (o.tp != null) c.tradeLines.push(c.series.createPriceLine({ price: o.tp, color: "#26a69a", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "TP #" + o.id }));
+    });
+  }
+  function practiceMarks(c) {
+    var mk = [], now = R && R.cursor != null ? R.cursor : Infinity, first = c.B.t.length ? c.B.t[0] : Infinity;
+    if (!PR) return mk;
+    practiceOrders().forEach(function (o) {
+      if (o.symbol !== c.cfg.symbol || !o.fill || o.fill.t >= now || o.fill.t < first) return;
+      mk.push({ time: c.snap(o.fill.t) + OFF, position: o.side > 0 ? "belowBar" : "aboveBar", color: o.side > 0 ? "#2962ff" : "#e91e63",
+        shape: o.side > 0 ? "arrowUp" : "arrowDown", text: "#" + o.id });
+      if (o.exit && o.exit.t < now) mk.push({ time: c.snap(o.exit.t) + OFF, position: o.side > 0 ? "aboveBar" : "belowBar",
+        color: o.netR >= 0 ? "#26a69a" : "#ef5350", shape: "circle", text: (o.netR >= 0 ? "+" : "") + o.netR.toFixed(1) + "R" });
+    });
+    return mk;
+  }
+  Cell.prototype.clearLines = function () {
+    var s = this.series;
+    (this.alertLines || []).concat(this.tradeLines || []).forEach(function (pl) { try { s.removePriceLine(pl); } catch (e) { /* gone */ } });
+    this.alertLines = []; this.tradeLines = [];
+  };
+
+  // ------------------------------------------------------------------ alerts (server-side engine: alerts.py)
+  var ALERTS = { list: [], seq: null, engine: null, cfg: null, events: [] };
+  var ALERT_CONDS = { level: [["cross", "Crossing"], ["cross_up", "Crossing up"], ["cross_down", "Crossing down"], ["above", "At or above"],
+      ["below", "At or below"], ["close_above", "Bar closes above"], ["close_below", "Bar closes below"]],
+    line: [["cross", "Crossing"], ["cross_up", "Crossing up"], ["cross_down", "Crossing down"], ["close_above", "Bar closes above"], ["close_below", "Bar closes below"]],
+    zone: [["enter", "Entering"], ["exit", "Exiting"]] };
+  var ALERT_KINDS = { "horizontal-line": "level", "horizontal-ray": "level", "price-label": "level", "price-note": "level", "trend-line": "line",
+    ray: "line", "extended-line": "line", "info-line": "line", "trend-angle": "line", rectangle: "zone" };
+  var CLOSE_TFS = ["M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1"];
+  function refreshAlerts() {
+    return api("/api/alerts").then(function (j) {
+      ALERTS.list = j.alerts; ALERTS.engine = j.engine; if (ALERTS.seq == null) ALERTS.seq = j.seq;
+      cells.forEach(function (c) { paintAlertLines(c); c.computeOverlay(); });
+      paintAlerts();
+    }).catch(function () { /* the server may be restarting */ });
+  }
+  function pollAlerts() {
+    if (ALERTS.seq == null) { refreshAlerts().then(function () { setTimeout(pollAlerts, 4000); }); return; }
+    api("/api/alerts/events?since=" + ALERTS.seq).then(function (j) {
+      if (j.events.length) {
+        j.events.forEach(function (ev) { ALERTS.seq = Math.max(ALERTS.seq, ev.seq); notifyAlert(ev); ALERTS.events.unshift(ev); });
+        ALERTS.events = ALERTS.events.slice(0, 50);
+        refreshAlerts();
+      } else if (j.seq < ALERTS.seq) ALERTS.seq = j.seq;            // the server restarted with a shorter log
+    }).catch(function () { /* retry next tick */ }).then(function () { setTimeout(pollAlerts, 4000); });
+  }
+  function notifyAlert(ev) {
+    toast("🔔 " + ev.name + " · bar " + C.fmtTime(ev.bar_t, OFF) + " " + S.tz + " · " + fmtP(ev.price, ev.symbol));
+    if (S.notify.desktop && (ev.channels || []).indexOf("app") >= 0 && "Notification" in window && Notification.permission === "granted") {
+      try { new Notification("ChartLab alert: " + ev.symbol, { body: ev.text, tag: "chartlab-alert-" + ev.seq }); } catch (e) { /* blocked */ }
+    }
+    if (S.notify.sound) beep();
+  }
+  var audio = null;
+  function beep() {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.22].forEach(function (d) {
+        var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
+        o.frequency.value = 880; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18); o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.2);
+      });
+    } catch (e) { /* no audio */ }
+  }
+  /** Level alerts as price lines (they carry an axis label); trend-line and zone alerts are drawn by the overlay. */
+  function paintAlertLines(c) {
+    (c.alertLines || []).forEach(function (pl) { try { c.series.removePriceLine(pl); } catch (e) { /* gone */ } });
+    c.alertLines = [];
+    if (!S.show.alerts) return;
+    ALERTS.list.forEach(function (a) {
+      if (a.symbol !== c.cfg.symbol || a.geom.kind !== "level" || (a.status !== "active" && a.status !== "paused")) return;
+      c.alertLines.push(c.series.createPriceLine({ price: a.geom.price, color: a.status === "active" ? "#f5a623" : "rgba(245,166,35,.45)",
+        lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: "🔔 " + a.cond.replace("_", " ") }));
+    });
+  }
+  function alertDialog(pre) {
+    var c = activeCell(), sym = pre.symbol || c.cfg.symbol, d = pre.drawing || null;
+    var kind = d ? ALERT_KINDS[d.kind] : pre.zone ? "zone" : "level", px = pre.price != null ? pre.price : lastPrice(sym);
+    var on = ALERTS.cfg || {}, chans = [["app", "This page (notification + sound)", true], ["telegram", "Telegram", (on.telegram || {}).enabled],
+      ["email", "E-mail", (on.email || {}).enabled], ["webhook", "Webhook", (on.webhook || {}).enabled]];
+    var last = ALERTS.engine && ALERTS.engine.data_last && ALERTS.engine.data_last[sym];
+    modal("New alert · " + sym, "<div class='form'>" +
+      (d ? "<span>Drawing</span><span><b>" + esc(d.name || KIND_LABEL[d.kind] || d.kind) + "</b> <span class='muted'>(the alert follows it when moved)</span></span>" :
+        "<span>On</span><select id='aKind'><option value='level'" + (kind === "level" ? " selected" : "") + ">a price level</option><option value='zone'" + (kind === "zone" ? " selected" : "") + ">a zone (low - high)</option></select>") +
+      "<span>Condition</span><select id='aCond'></select>" +
+      "<span class='aLv'>Price</span><input class='aLv' id='aPrice' value='" + (px != null ? fmtP(px, sym) : "") + "'>" +
+      "<span class='aZn'>Zone low</span><input class='aZn' id='aLow' value='" + (pre.zone ? fmtP(pre.zone.low, sym) : px != null ? fmtP(px, sym) : "") + "'>" +
+      "<span class='aZn'>Zone high</span><input class='aZn' id='aHigh' value='" + (pre.zone ? fmtP(pre.zone.high, sym) : "") + "'>" +
+      "<span class='aTf'>Timeframe</span><select class='aTf' id='aTf'>" + CLOSE_TFS.filter(function (t) { return SYMS[sym].timeframes.indexOf(t) >= 0; }).map(function (t) {
+        return "<option" + (t === c.cfg.tf ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" +
+      "<span>Trigger</span><span><select id='aRep'><option value='once'>only once</option><option value='every'>every time, at most every</option></select> " +
+      "<input id='aCool' type='number' min='1' value='60' style='width:64px'> min</span>" +
+      "<span>Expires</span><input id='aExp' placeholder='never (or YYYY-MM-DD HH:MM, " + S.tz + ")'>" +
+      "<span>Message</span><input id='aMsg' placeholder='optional note sent with it'>" +
+      "<span>Send to</span><span>" + chans.map(function (ch) {
+        return "<label class='ck'><input type='checkbox' data-ch='" + ch[0] + "'" + (ch[0] === "app" || ch[2] ? " checked" : "") + (ch[0] !== "app" && !ch[2] ? " disabled" : "") + "> " + ch[1] +
+          (ch[0] !== "app" && !ch[2] ? " <span class='muted'>(off)</span>" : "") + "</label>"; }).join("") + " <a id='aChan' class='lnk'>channels…</a></span></div>" +
+      "<p class='muted small'>Checked by the server on " + sym + " M1 BID bars as priceData gets new ones (last bar " + (last ? C.fmtTime(last, OFF) + " " + S.tz : "not read yet") +
+      "); only bars opening after now count. priceData is refreshed by update_data.py, so an alert fires when that brings the bar in.</p>" +
+      "<p><button class='tb on' id='aGo'>Create alert</button> <span id='aErr' style='color:var(--down)'></span></p>");
+    function curKind() { return d ? kind : $("aKind").value; }
+    function fill() {
+      var k = curKind(), sel = $("aCond"), cur = sel.value;
+      sel.innerHTML = ALERT_CONDS[k].map(function (x) { return "<option value='" + x[0] + "'>" + x[1] + "</option>"; }).join("");
+      if (cur && ALERT_CONDS[k].some(function (x) { return x[0] === cur; })) sel.value = cur;
+      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aLv"), function (e) { e.classList.toggle("hide", !!d || k !== "level"); });
+      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aZn"), function (e) { e.classList.toggle("hide", !!d || k !== "zone"); });
+      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aTf"), function (e) { e.classList.toggle("hide", sel.value.indexOf("close_") !== 0); });
+    }
+    if (!d) $("aKind").onchange = fill;
+    $("aCond").onchange = fill; fill();
+    $("aChan").onclick = channelsModal;
+    $("aGo").onclick = function () {
+      var body = { symbol: sym, cond: $("aCond").value, tf: $("aTf").value, repeat: $("aRep").value, cooldown_min: +$("aCool").value || 60,
+        message: $("aMsg").value, channels: Array.prototype.filter.call(document.querySelectorAll("#mBody [data-ch]"), function (x) { return x.checked; }).map(function (x) { return x.dataset.ch; }) };
+      if ($("aExp").value.trim()) { var ex = C.parseTime($("aExp").value, OFF); if (!isFinite(ex)) { $("aErr").textContent = "expiry: YYYY-MM-DD HH:MM"; return; } body.expires = ex; }
+      var ready = Promise.resolve();
+      if (d) { body.drawing_id = d.id; ready = c.flushDrawings(true); }
+      else if (curKind() === "level") body.geom = { kind: "level", price: parseFloat($("aPrice").value) };
+      else body.geom = { kind: "zone", low: parseFloat($("aLow").value), high: parseFloat($("aHigh").value) };
+      ready.then(function () { return post("/api/alerts", body); }).then(function (j) {
+        closeModal(); toast("alert set: " + j.alert.name); refreshAlerts(); broadcast({ type: "alerts" });
+        if (body.channels.indexOf("app") >= 0 && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+      }).catch(function (e) { $("aErr").textContent = e.message; });
+    };
+  }
+  function paintAlerts() {
+    var w = $("sideAlerts"); if (!w || S.side !== "alerts") return;
+    var e = ALERTS.engine || {}, dl = e.data_last || {};
+    var h = "<div class='row'><button class='tb on' id='alNew'>+ Alert</button><button class='tb' id='alCheck' title='Check every alert now'>Check now</button>" +
+      "<span class='flex'></span><button class='tb' id='alChan'>Channels…</button></div>" +
+      "<div class='row small muted'>" + (e.running ? "Engine on" : "Engine OFF") + " · checks every " + (e.interval_s || "?") + " s" +
+      (e.last_check ? " · last " + C.fmtTime(e.last_check, OFF) : "") + (e.last_error ? " · <span style='color:var(--down)'>error</span>" : "") + "</div>";
+    if (!ALERTS.list.length) h += "<div class='row small muted'>No alerts. Right-click the chart (Add alert at …), use the bell on a drawing in Objects, or + Alert.</div>";
+    h += ALERTS.list.map(function (a) {
+      var st = a.status, dot = st === "active" ? "on" : st === "triggered" ? "hit" : "off";
+      return "<div class='al' data-id='" + a.id + "'><i class='" + dot + "'></i><div class='k'><div>" + esc(a.name) + "</div><div class='muted'>" + st +
+        (a.fired ? " · fired " + a.fired + "×, last bar " + C.fmtTime(a.last_fired, OFF) : "") + (a.drawing_missing ? " · drawing removed" : "") +
+        " · " + a.channels.join(", ") + (dl[a.symbol] ? " · data to " + C.fmtTime(dl[a.symbol], OFF) : "") + "</div></div>" +
+        (st === "active" || st === "paused" ? "<a data-a='pause' title='Pause / resume'>" + (st === "active" ? "⏸" : "▶") + "</a>" : "<a data-a='again' title='Arm again from now'>↻</a>") +
+        "<a data-a='del' title='Delete'>✕</a></div>";
+    }).join("");
+    if (ALERTS.events.length) h += "<div class='hd'>Fired (this session)</div>" + ALERTS.events.slice(0, 15).map(function (ev) {
+      return "<div class='ev'><b>" + esc(ev.name) + "</b><br><span class='muted'>bar " + C.fmtTime(ev.bar_t, OFF) + " · " + fmtP(ev.price, ev.symbol) + " · " +
+        Object.keys(ev.sent || {}).map(function (k) { return k + ": " + ev.sent[k]; }).join("; ") + "</span></div>";
+    }).join("");
+    w.innerHTML = h;
+    $("alNew").onclick = function () { alertDialog({ symbol: activeCell().cfg.symbol }); };
+    $("alCheck").onclick = function () { post("/api/alerts/check", {}).then(function (j) { toast("checked: " + j.fired.length + " fired"); refreshAlerts(); }).catch(function (er) { toast(er.message, true); }); };
+    $("alChan").onclick = channelsModal;
+    Array.prototype.forEach.call(w.querySelectorAll(".al"), function (r) {
+      var id = r.dataset.id, a = ALERTS.list.filter(function (x) { return x.id === id; })[0];
+      r.querySelector(".k").onclick = function () { if (a) { pickSymbol(a.symbol); } };
+      Array.prototype.forEach.call(r.querySelectorAll("a"), function (b) {
+        b.onclick = function () {
+          var p = b.dataset.a === "del" ? del("/api/alerts/" + id) : put("/api/alerts/" + id, { status: b.dataset.a === "pause" && a.status === "active" ? "paused" : "active" });
+          p.then(function () { broadcast({ type: "alerts" }); return refreshAlerts(); }).catch(function (er) { toast(er.message, true); });
+        };
+      });
+    });
+  }
+  function channelsModal() {
+    api("/api/alerts/config").then(function (cfg) {
+      ALERTS.cfg = cfg;
+      var t = cfg.telegram, m = cfg.email, w = cfg.webhook;
+      function sec(k, v) { return v ? "set (" + (v.length ? v : "hidden") + ")" : ""; }
+      modal("Alert channels", "<div class='form'>" +
+        "<span>Times in messages</span><select id='cTz'><option" + (cfg.tz === "MYT" ? " selected" : "") + ">MYT</option><option" + (cfg.tz === "UTC" ? " selected" : "") + ">UTC</option></select>" +
+        "<span>Check every</span><span><input id='cInt' type='number' min='5' value='" + cfg.interval_s + "' style='width:70px'> s</span>" +
+        "<span>This page</span><span><label class='ck'><input type='checkbox' id='cDesk'" + (S.notify.desktop ? " checked" : "") + "> desktop notification</label>" +
+        "<label class='ck'><input type='checkbox' id='cSnd'" + (S.notify.sound ? " checked" : "") + "> sound</label></span>" +
+        "<b class='sh'>Telegram</b><span><label class='ck'><input type='checkbox' id='tOn'" + (t.enabled ? " checked" : "") + "> on</label></span>" +
+        "<span>Bot token</span><input id='tTok' type='password' autocomplete='off' placeholder='" + (t.token_set ? "set " + esc(t.token_hint) + (t.token_from_env ? " (environment)" : "") + " · leave empty to keep" : "from @BotFather") + "'>" +
+        "<span>Chat id</span><span><input id='tChat' value='" + esc(t.chat_id || "") + "' style='width:140px'> <button class='tb' id='tFind'>Find my chat id</button> <button class='tb' id='tTest'>Send test</button></span>" +
+        "<span></span><span class='muted small'>Create a bot with @BotFather in Telegram, paste its token, send your bot any message, then Find my chat id.</span>" +
+        "<b class='sh'>E-mail</b><span><label class='ck'><input type='checkbox' id='eOn'" + (m.enabled ? " checked" : "") + "> on</label></span>" +
+        "<span>SMTP host / port</span><span><input id='eHost' value='" + esc(m.host || "") + "' placeholder='smtp.gmail.com' style='width:180px'> <input id='ePort' type='number' value='" + (m.port || 587) + "' style='width:70px'> " +
+        "<select id='eSec'>" + ["starttls", "ssl", "none"].map(function (x) { return "<option" + (m.security === x ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select></span>" +
+        "<span>User / password</span><span><input id='eUser' value='" + esc(m.user || "") + "' style='width:180px'> <input id='ePw' type='password' autocomplete='off' placeholder='" + (m.password_set ? "set · empty keeps it" : "app password") + "' style='width:150px'></span>" +
+        "<span>From / to</span><span><input id='eFrom' value='" + esc(m.from || "") + "' placeholder='(the user)' style='width:180px'> <input id='eTo' value='" + esc(m.to || "") + "' style='width:180px'> <button class='tb' id='eTest'>Send test</button></span>" +
+        "<span></span><span class='muted small'>Gmail: an App Password (Google account › Security › App passwords), smtp.gmail.com, 587, starttls.</span>" +
+        "<b class='sh'>Webhook</b><span><label class='ck'><input type='checkbox' id='wOn'" + (w.enabled ? " checked" : "") + "> on</label></span>" +
+        "<span>URL / format</span><span><input id='wUrl' value='" + esc(w.url || "") + "' placeholder='https://…' style='width:260px'> <select id='wFmt'>" +
+        ["json", "discord", "slack", "ntfy"].map(function (x) { return "<option" + (w.format === x ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select> <button class='tb' id='wTest'>Send test</button></span>" +
+        "</div><p class='muted small'>Saved in workspace/alerts/config.json on this PC (git-ignored). The page never gets the token or password back.</p>" +
+        "<p><button class='tb on' id='cSave'>Save</button> <span id='cMsg'></span></p>");
+      void sec;
+      function body() {
+        return { tz: $("cTz").value, interval_s: +$("cInt").value || 15,
+          telegram: { enabled: $("tOn").checked, token: $("tTok").value, chat_id: $("tChat").value },
+          email: { enabled: $("eOn").checked, host: $("eHost").value, port: +$("ePort").value || 587, security: $("eSec").value, user: $("eUser").value,
+            password: $("ePw").value, from: $("eFrom").value, to: $("eTo").value },
+          webhook: { enabled: $("wOn").checked, url: $("wUrl").value, format: $("wFmt").value } };
+      }
+      function msg(t, bad) { $("cMsg").textContent = t; $("cMsg").style.color = bad ? "var(--down)" : "var(--up)"; }
+      function save() {
+        S.notify = { desktop: $("cDesk").checked, sound: $("cSnd").checked }; scheduleSave();
+        if (S.notify.desktop && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+        return put("/api/alerts/config", body()).then(function (c2) { ALERTS.cfg = c2; $("tTok").value = ""; $("ePw").value = ""; return c2; });
+      }
+      $("cSave").onclick = function () { save().then(function () { msg("saved"); }).catch(function (e) { msg(e.message, true); }); };
+      [["tTest", "telegram"], ["eTest", "email"], ["wTest", "webhook"]].forEach(function (x) {
+        $(x[0]).onclick = function () {
+          msg("sending…");
+          save().then(function () { return post("/api/alerts/test", { channel: x[1] }); }).then(function () { msg(x[1] + ": test sent"); }).catch(function (e) { msg(e.message, true); });
+        };
+      });
+      $("tFind").onclick = function () {
+        save().then(function () { return post("/api/alerts/chats", {}); }).then(function (j) {
+          if (!j.chats.length) { msg("no chats yet: send your bot a message in Telegram first", true); return; }
+          $("tChat").value = j.chats[0].id; msg("chat: " + j.chats.map(function (c) { return c.name + " (" + c.id + ")"; }).join(", ") + " · Save to keep it");
+        }).catch(function (e) { msg(e.message, true); });
+      };
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  // ------------------------------------------------------------------ appearance, visibility, context menu, screenshot
+  function applyLookAll() {
+    document.body.classList.toggle("light", S.look.theme === "light");
+    cells.forEach(function (c) { c.applyLook(); c.loadLevels(); c.computeOverlay(); c.legendBar(null); });
+  }
+  function toggleShow(k, v) {
+    S.show[k] = v == null ? !S.show[k] : !!v;
+    cells.forEach(function (c) {
+      if (k === "grid") c.chart.applyOptions(chartLook());
+      else if (k === "drawings") c.dm.setDrawingsVisible(S.show.drawings);
+      else if (k === "indicators") c.rebuildInds();
+      else if (k === "sessions" || k === "levels") { c.loadLevels(); c.computeOverlay(); }
+      else if (k === "alerts") { paintAlertLines(c); c.computeOverlay(); }
+      else if (k === "trades") { paintTradeLines(c); c.paintMarkers(); }
+      else if (k === "setups") c.drawSetup();
+      else if (k === "watermark") c.paintWatermark();
+      else if (k === "legend") c.legendBar(null);
+    });
+    paintTools(activeCell() && activeCell().dm ? activeCell().dm.tool() : null);
+    scheduleSave();
+  }
+  function viewMenu(btn) {
+    var r = btn.getBoundingClientRect();
+    popup(r.left, r.bottom + 4, SHOW.map(function (x) {
+      return { label: (S.show[x[0]] ? "☑ " : "☐ ") + x[1], run: function () { toggleShow(x[0]); viewMenu(btn); } };
+    }).concat([{ label: "Sessions and levels…", run: function () { settingsModal("sessions"); } },
+      { label: "Chart settings…", run: function () { settingsModal(); } }]), "Show on the charts");
+  }
+  function settingsModal(focus) {
+    var k = S.look, sess = S.sessions, tzs = ["Asia/Tokyo", "Asia/Singapore", "Asia/Hong_Kong", "Australia/Sydney", "Europe/London", "Europe/Frankfurt", "Europe/Zurich",
+      "America/New_York", "America/Chicago", "UTC"];
+    modal("Chart settings", "<div class='form'>" +
+      "<b class='sh'>Appearance</b><span></span>" +
+      "<span>Theme</span><select id='sTheme'><option value='dark'>Dark</option><option value='light'>Light</option></select>" +
+      "<span>Background</span><span><input id='sBg' type='color' value='" + (k.bg || theme().bg) + "'> <a class='lnk' id='sBgR'>theme default</a></span>" +
+      "<span>Candles up / down</span><span><input id='sUp' type='color' value='" + k.up + "'> <input id='sDn' type='color' value='" + k.down + "'></span>" +
+      "<span>Grid</span><span><label class='ck'><input type='checkbox' id='sGv'" + (k.gridV !== false ? " checked" : "") + "> vertical</label><label class='ck'><input type='checkbox' id='sGh'" + (k.gridH !== false ? " checked" : "") + "> horizontal</label> " +
+      "<input id='sGc' type='color' value='" + (k.gridColor || theme().grid) + "'> <a class='lnk' id='sGcR'>theme default</a></span>" +
+      "<span>Crosshair</span><select id='sCross'><option value='3'>dashed</option><option value='1'>dotted</option><option value='0'>solid</option><option value='2'>long dashes</option></select>" +
+      "<span>Font size</span><input id='sFont' type='number' min='9' max='16' value='" + (k.font || 11) + "' style='width:60px'>" +
+      "<span>Price scale</span><select id='sSide'><option value='right'>right</option><option value='left'>left</option></select>" +
+      "<b class='sh' id='sSess'>Sessions</b><span class='muted small'>Boxes on timeframes up to H1, in each market's own local time (DST included).</span>" +
+      sess.map(function (x, i) {
+        return "<span><label class='ck'><input type='checkbox' data-s='" + i + "' data-k='on'" + (x.on !== false ? " checked" : "") + "> <input data-s='" + i + "' data-k='name' value='" + esc(x.name) + "' style='width:90px'></label></span>" +
+          "<span><select data-s='" + i + "' data-k='tz'>" + tzs.concat(tzs.indexOf(x.tz) < 0 ? [x.tz] : []).map(function (z) { return "<option" + (z === x.tz ? " selected" : "") + ">" + z + "</option>"; }).join("") + "</select> " +
+          "<input data-s='" + i + "' data-k='start' value='" + x.start + "' style='width:54px'> - <input data-s='" + i + "' data-k='end' value='" + x.end + "' style='width:54px'> " +
+          "<input type='color' data-s='" + i + "' data-k='color' value='" + x.color + "'></span>";
+      }).join("") +
+      "<b class='sh'>Levels</b><span><label class='ck'><input type='checkbox' id='sLD'" + (S.levels.D1 ? " checked" : "") + "> previous day (to H4)</label><label class='ck'><input type='checkbox' id='sLW'" + (S.levels.W1 ? " checked" : "") + "> week (to D1)</label>" +
+      "<label class='ck'><input type='checkbox' id='sLM'" + (S.levels.MN ? " checked" : "") + "> month (to W1)</label></span>" +
+      "<span></span><span class='muted small'>The FTMO server day (midnight server = 17:00 New York); W1 opens Sunday 00:00 server, as MT5 builds it.</span>" +
+      "<b class='sh'>Data</b><span></span>" +
+      "<span>Bars kept per chart</span><span><select id='sCap'>" + [["auto", "Auto (" + capOf().toLocaleString() + " for this layout)"], ["120000", "120,000"], ["250000", "250,000"],
+        ["500000", "500,000"], ["1000000", "1,000,000"], ["2000000", "2,000,000"]].map(function (x) { return "<option value='" + x[0] + "'" + (String(S.barsCap) === x[0] ? " selected" : "") + ">" + x[1] + "</option>"; }).join("") +
+      "</select> <span class='muted small'>about 1 KB of memory a bar; scrolling always reaches all history</span></span>" +
+      "</div><p><button class='tb on' id='sOk'>Apply</button> <button class='tb' id='sReset'>Reset to defaults</button></p>");
+    $("sTheme").value = k.theme; $("sCross").value = String(k.crossStyle); $("sSide").value = k.scaleSide;
+    var bgReset = false, gcReset = false;
+    $("sBgR").onclick = function () { bgReset = true; $("sBg").value = THEMES[$("sTheme").value].bg; };
+    $("sGcR").onclick = function () { gcReset = true; $("sGc").value = THEMES[$("sTheme").value].grid; };
+    $("sTheme").onchange = function () { if (!k.bg || bgReset) $("sBg").value = THEMES[$("sTheme").value].bg; if (!k.gridColor || gcReset) $("sGc").value = THEMES[$("sTheme").value].grid; bgReset = gcReset = true; };
+    if (focus === "sessions") $("sSess").scrollIntoView();
+    $("sReset").onclick = function () { S.look = lookDefaults(); S.sessions = JSON.parse(JSON.stringify(C.SESSIONS)); S.levels = { D1: true, W1: true, MN: false }; S.barsCap = "auto"; afterSettings(); closeModal(); };
+    $("sOk").onclick = function () {
+      var th = THEMES[$("sTheme").value];
+      S.look = { theme: $("sTheme").value, up: $("sUp").value, down: $("sDn").value, bg: bgReset || $("sBg").value === th.bg ? "" : $("sBg").value,
+        gridV: $("sGv").checked, gridH: $("sGh").checked, gridColor: gcReset || $("sGc").value === th.grid ? "" : $("sGc").value,
+        crossStyle: +$("sCross").value, font: Math.max(9, Math.min(16, +$("sFont").value || 11)), scaleSide: $("sSide").value };
+      Array.prototype.forEach.call(document.querySelectorAll("#mBody [data-s]"), function (e) {
+        var x = S.sessions[+e.dataset.s]; x[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value;
+      });
+      S.levels = { D1: $("sLD").checked, W1: $("sLW").checked, MN: $("sLM").checked };
+      S.barsCap = $("sCap").value;
+      afterSettings(); closeModal();
+    };
+  }
+  function afterSettings() {
+    applyLookAll(); scheduleSave(); paintStatus();
+    broadcast({ type: "look", look: S.look, sessions: S.sessions, levels: S.levels });
+  }
+  function chartMenu(c, e) {
+    setActive(c.index);
+    var r = c.chEl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, sym = c.cfg.symbol, items = [];
+    var price = c.series.coordinateToPrice(y), tl = c.chart.timeScale().coordinateToTime(x), t = tl != null ? tl - OFF : null;
+    if (price != null && isFinite(price)) {
+      var p = +(+price).toFixed(digitsOf(sym)), ps = fmtP(p, sym);
+      items.push({ label: "🔔 Add alert at " + ps + "…", run: function () { alertDialog({ symbol: sym, price: p }); } });
+      items.push({ label: "Horizontal line at " + ps, run: function () {
+        var at = t != null ? t : c.B.t[c.B.t.length - 1];
+        c.dm.add({ kind: "horizontal-line", points: [{ time: c.snap(at) + OFF, price: p }] });
+      } });
+      if (R && R.cursor != null) {
+        var last = lastPrice(sym);
+        if (last != null) {
+          var below = p < last;
+          items.push({ label: (below ? "Buy limit" : "Buy stop") + " at " + ps, run: function () { placeOrder(1, below ? "limit" : "stop", p); } });
+          items.push({ label: (below ? "Sell stop" : "Sell limit") + " at " + ps, run: function () { placeOrder(-1, below ? "stop" : "limit", p); } });
+        }
+      }
+      items.push({ label: "Copy price " + ps, run: function () { if (navigator.clipboard) navigator.clipboard.writeText(ps); } });
+    }
+    var sel = c.dm.selection();
+    if (sel.length === 1) {
+      var d = c.dm.get(sel[0]);
+      if (d && ALERT_KINDS[d.kind]) items.push({ label: "🔔 Alert on the selected " + (KIND_LABEL[d.kind] || d.kind).toLowerCase() + "…", run: function () {
+        alertDialog({ symbol: sym, drawing: shiftDrawing(d, -OFF) }); } });
+    }
+    items.push({ label: "Reset view (latest bars)", run: function () { if (R) c.showLatestReplay(); else c.showLatest(); c.chart.priceScale(scaleId()).applyOptions({ autoScale: true }); } });
+    items.push({ label: (S.show.drawings ? "Hide" : "Show") + " drawings", run: function () { toggleShow("drawings"); } });
+    items.push({ label: (S.show.indicators ? "Hide" : "Show") + " indicators", run: function () { toggleShow("indicators"); } });
+    items.push({ label: (S.show.grid ? "Hide" : "Show") + " grid", run: function () { toggleShow("grid"); } });
+    items.push({ label: "Screenshot (PNG)", run: function () { screenshot(c); } });
+    if (cells.length > 1) items.push({ label: S.max === c.index ? "Restore the layout" : "Maximise this chart", run: function () { toggleMax(c.index); } });
+    items.push({ label: "Chart settings…", run: function () { settingsModal(); } });
+    popup(e.clientX, e.clientY, items);
+  }
+  function screenshot(c) {
+    var cv = c.chart.takeScreenshot(), pad = 28, out = document.createElement("canvas"), v = c.visibleUtc();
+    out.width = cv.width; out.height = cv.height + pad;
+    var g = out.getContext("2d");
+    g.fillStyle = S.look.bg || theme().bg; g.fillRect(0, 0, out.width, out.height);
+    g.drawImage(cv, 0, pad);
+    g.fillStyle = theme().text; g.font = "13px Segoe UI, Roboto, sans-serif";
+    g.fillText(c.cfg.symbol + " · " + c.cfg.tf + " · " + (v ? C.fmtTime(v.from, OFF) + " – " + C.fmtTime(v.to, OFF) + " " + S.tz : "") +
+      (R && R.cursor != null ? " · replay at " + C.fmtTime(R.cursor, OFF) : "") + " · priceData FTMO BID · ChartLab", 8, 18);
+    var a = document.createElement("a");
+    a.download = c.cfg.symbol + "_" + c.cfg.tf + "_" + (v ? C.fmtTime(v.to, OFF).replace(/[^0-9]/g, "") : "chart") + ".png";
+    a.href = out.toDataURL("image/png"); document.body.appendChild(a); a.click(); a.remove();
+    toast("screenshot saved by the browser: " + a.download);
+    return out;
+  }
+  function toggleMax(i) {
+    S.max = S.max === i || i == null ? null : i;
+    paintMax(); scheduleSave();
+  }
+  function paintMax() {
+    if (S.max != null && (S.max >= cells.length || cells.length < 2)) S.max = null;
+    $("grid").classList.toggle("max", S.max != null);
+    cells.forEach(function (c) { c.root.classList.toggle("maxed", c.index === S.max); c.legendBar(null); });
   }
 
   // ------------------------------------------------------------------ time zone
@@ -1164,7 +2117,7 @@
       c.setData(false); c.importDrawings(saved[i].d); c.drawSetup();
       if (saved[i].v) c.showRange(saved[i].v.from, saved[i].v.to);
     });
-    paintHeader(); paintSetups(); paintReplay(); scheduleSave();
+    paintHeader(); paintSetups(); paintReplay(); paintAlerts(); scheduleSave();
   }
 
   // ------------------------------------------------------------------ keys and wiring
@@ -1198,6 +2151,14 @@
     $("rpPick").onclick = function () { if (R) { R.picking = true; $("rpPick").classList.add("armed"); } };
     $("rpGo").onclick = function () { var t = C.parseTime($("rpDate").value, OFF); if (isFinite(t)) replayStart(t); else toast("replay: use YYYY-MM-DD HH:MM", true); };
     $("rpPlay").onclick = function () { replayPlay(); }; $("rpStep").onclick = function () { replayStep(); }; $("rpExit").onclick = function () { replayExit(); };
+    $("rpScrub").oninput = function () { if (!R || R.cursor == null) return; replayPause(); R.scrubbing = true; scrubApply(scrubTarget(), false); paintScrubLabel(); };
+    $("rpScrub").onchange = function () { if (R && R.cursor != null) scrubApply(scrubTarget(), true); };
+    $("rpSpan").value = S.rpSpan || "auto";
+    $("rpSpan").onchange = function () { S.rpSpan = $("rpSpan").value; if (R) { R.anchor = R.cursor; R.win = null; paintScrub(); } scheduleSave(); };
+    $("btnView").onclick = function () { viewMenu($("btnView")); };
+    $("btnAlert").onclick = function () { alertDialog({ symbol: activeCell().cfg.symbol }); };
+    $("btnSettings").onclick = function () { settingsModal(); };
+    $("btnShot").onclick = function () { screenshot(activeCell()); };
     document.addEventListener("pointerdown", function (e) { if (!$("pop").contains(e.target)) hidePop(); }, true);
     window.addEventListener("keydown", function (e) {
       if (isTyping(e)) return;
@@ -1212,6 +2173,9 @@
       if (k === "/") { indicatorsModal(); e.preventDefault(); return; }
       if (R && k === " ") { replayPlay(); e.preventDefault(); return; }
       if (R && e.shiftKey && k === "ArrowRight") { replayStep(); e.preventDefault(); return; }
+      if (e.shiftKey && !mod && !e.altKey && (k === "B" || k === "S")) { placeOrder(k === "B" ? 1 : -1); e.preventDefault(); return; }
+      if (e.altKey && k === "Enter") { toggleMax(S.max === S.active ? null : S.active); e.preventDefault(); return; }
+      if (e.altKey && (k === "a" || k === "A")) { alertDialog({ symbol: c.cfg.symbol }); e.preventDefault(); return; }
       if (k === "]" || k === "[") { if (SETUPS.list.length) showSetupAt(Math.max(0, Math.min(SETUPS.list.length - 1, SETUPS.cur + (k === "]" ? 1 : -1)))); return; }
       var ts = c.chart.timeScale(), lr = ts.getVisibleLogicalRange(); if (!lr) return;
       if (k === "ArrowLeft" || k === "ArrowRight") { var d = k === "ArrowLeft" ? -1 : 1; ts.setVisibleLogicalRange({ from: lr.from + d, to: lr.to + d }); e.preventDefault(); }
@@ -1231,12 +2195,21 @@
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN];
       if (!saved) { try { saved = JSON.parse(localStorage.getItem("chartlab.ws." + WIN) || "null"); } catch (e) { saved = null; } }
-      if (saved && saved.cells && saved.cells.length) S = Object.assign(defaults(), saved, { sync: Object.assign(defaults().sync, saved.sync || {}) });
+      if (saved && saved.cells && saved.cells.length) {
+        var d0 = defaults();                                         // settings added later keep their defaults
+        S = Object.assign(d0, saved, { sync: Object.assign(d0.sync, saved.sync || {}), look: Object.assign(lookDefaults(), saved.look || {}),
+          show: Object.assign(showDefaults(), saved.show || {}), levels: Object.assign(d0.levels, saved.levels || {}),
+          notify: Object.assign(d0.notify, saved.notify || {}), trade: Object.assign(d0.trade, saved.trade || {}),
+          sessions: Array.isArray(saved.sessions) && saved.sessions.length ? saved.sessions : d0.sessions });
+      }
       if (QS.get("tz") && C.TZ[QS.get("tz").toUpperCase()] !== undefined) S.tz = QS.get("tz").toUpperCase();
       if (QS.get("symbol") && SYMS[QS.get("symbol").toUpperCase()]) { S.layout = "1"; S.cells = [cellCfg(QS.get("symbol").toUpperCase(), (QS.get("tf") || "H1").toUpperCase())]; S.active = 0; }
       S.cells.forEach(function (c) { if (!SYMS[c.symbol]) c.symbol = "EURUSD"; if (SYMS[c.symbol].timeframes.indexOf(c.tf) < 0) c.tf = "H1"; if (STYLES.indexOf(c.style) < 0) c.style = "candles"; c.inds = c.inds || []; });
       OFF = C.TZ[S.tz] || 0;
-      buildTools(); buildSide(); bind(); buildGrid();
+      document.body.classList.toggle("light", S.look.theme === "light");
+      buildTools(); buildSide(); bind(); buildGrid(); paintMax();
+      api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
+      pollAlerts();
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
       document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>ChartLab server not reachable: " + esc(e.message) + ". Start it with <code>python run.py serve</code>.</p>";
@@ -1253,14 +2226,29 @@
             lastBar: n ? { t: c.B.t[n - 1], o: c.B.o[n - 1], h: c.B.h[n - 1], l: c.B.l[n - 1], c: c.B.c[n - 1] } : null,
             moreOld: c.moreOld, moreNew: c.moreNew, busy: c.busy, visible: v, inds: c.cfg.inds.map(function (i) { return i.id; }),
             panes: c.chart.panes().length, drawings: c.dm ? c.dm.drawings().length : 0, overlay: c.ov ? c.ov.drawings().map(function (d) { return d.kind; }) : [],
-            notes: c.notes, setup: c.setup ? c.setup.id : null, seriesBars: c.series.data().length };
-        }) };
+            notes: c.notes, setup: c.setup ? c.setup.id : null, seriesBars: c.series.data().length,
+            boxes: (c.boxes || []).map(function (b) { return { id: b.id, start: b.start, end: b.end, high: b.high, low: b.low, done: b.done }; }),
+            levels: (c.segs || []).map(function (g) { return { kind: g.kind, from: g.from, to: g.to, high: g.high, low: g.low, src: g.src }; }),
+            alertLines: (c.alertLines || []).length, alertShapes: (c.alertShapes || []).map(function (a) { return a.id; }),
+            tradeLines: (c.tradeLines || []).length, markers: c.markers ? c.markers.markers().length : 0, cap: capOf(), total: c.total,
+            conflict: !!c.conflict, rev: c.drawRev || null, maxed: S.max === c.index, watermark: !!c.wm };
+        }), show: S.show, look: S.look, max: S.max,
+        practice: PR ? { name: PR.name, at: PR.at, orders: practiceOrders(), stats: practiceStats() } : null,
+        alerts: ALERTS.list.map(function (a) { return { id: a.id, status: a.status, symbol: a.symbol, cond: a.cond, fired: a.fired }; }),
+        alertSeq: ALERTS.seq, alertEvents: ALERTS.events.length };
     },
+    placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
+    toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
+    sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },
+    screenshot: function () { var cv = screenshot(activeCell()); return { w: cv.width, h: cv.height }; },
+    toggleMax: toggleMax, scrubTo: function (t) { replayPause(); R.scrubbing = true; scrubApply(t, true); },
+    scrubWindow: function () { return scrubWindow(); }, refreshAlerts: refreshAlerts, loadAll: function () { return activeCell().loadAll(); },
+    practiceAt: function () { return PR ? PR.at : null; },
     cells: function () { return cells; }, state: function () { return S; }, setTZ: setTZ, pickSymbol: pickSymbol,
     setLayout: function (k) { S.layout = k; buildGrid(); }, replayTo: replayTo, replayStep: replayStep, replayExit: replayExit,
     openSetups: openSetupFile, showSetupAt: showSetupAt, arm: arm, exportStatic: function () { return exportStatic(true); },
     setups: function () { return SETUPS; }, idle: function () {
-      return new Promise(function (res) { (function w() { if (cells.length && cells.every(function (c) { return c.busy <= 0 && !c.paging; }) && !(R && R.stepping)) setTimeout(res, 120); else setTimeout(w, 60); })(); });
+      return new Promise(function (res) { (function w() { if (cells.length && cells.every(function (c) { return c.busy <= 0 && !c.paging; }) && !(R && (R.stepping || R.scrubBusy)) && !(PR && PR.walking)) setTimeout(res, 120); else setTimeout(w, 60); })(); });
     }
   };
   boot();

@@ -4,13 +4,17 @@ Offline TradingView-style HTML charts and setup pages for any system, from FTMO 
 true UTC inside, Malaysian time on screen. Source of truth: `README.md`, `docs/AI_INTEGRATION.md`,
 `NEXT-SESSION.md`. A page is a picture, not evidence.
 
-## Workstation (v0.5.0, 2026-12-02)
+## Workstation (v0.6.0, 2026-12-03)
 
 `python run.py serve` = the local TradingView-style desk (server.py, feeds.py, assets/workstation/); README
 "Workstation", docs/WORKSTATION_PLAN.md (library benchmark, status). The static viewers stay on lightweight-charts 4.2.0
 (engulfingCore calls v4 APIs through `ChartLab.api()`); the workstation alone uses 5.3.0 + lightweight-charts-drawing.
-Owner's drawings / layouts / setups / exports live in `workspace/` (git-ignored). From Python, the folder that
-CONTAINS chartlab is `C:\personalCode\tradingProjects`.
+Owner's drawings / layouts / setups / exports / alerts (incl. the Telegram token / SMTP password) / practice journals
+live in `workspace/` (git-ignored; never commit or print the secrets). From Python, the folder that CONTAINS chartlab is
+`C:\personalCode\tradingProjects`. v0.6.0 added `alerts.py` (engine + Telegram / e-mail / webhook), sessions and
+previous-period levels, the replay slider, practice trades, look / view settings, drawing revisions (409 + banner).
+Alerts fire only when priceData gets the bar (no live feed: an owner question). Tests never send a real message.
+Never hand an MSYS `/c/...` path to Python or a native program (it made a stray `C:\c\`, 2026-12-02).
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

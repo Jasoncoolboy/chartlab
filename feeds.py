@@ -30,7 +30,7 @@ ORDER = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
 GROUPS = (("Minutes", ORDER[:11]), ("Hours", ORDER[11:18]), ("Days", ("D1",)), ("Weeks", ("W1",)),
           ("Months", ("MN",)))
 SECONDS = {**pricedata.PERIOD_SEC, **pricedata.BUILT_SEC, "W1": 7 * 86400, "MN": 31 * 86400}
-MAX_LIMIT = 20_000                 # bars per request
+MAX_LIMIT = 100_000                # bars per request (a chart pages in up to this many at once when zoomed out)
 MAX_RANGE_M1 = 60 * 24 * 40        # M1 bars per replay request (40 days)
 CACHE_BYTES = 1_500_000_000        # frames kept in memory (an M1 frame of 1.8 M bars is ~90 MB)
 
@@ -189,6 +189,7 @@ class PriceDataFeed:
             b = len(fr.t) if before is None else int(np.searchsorted(fr.t, int(before), side="left"))
             a = max(0, b - limit)
         out = {"symbol": symbol, "tf": tf, "more": a > 0, "newer": b < len(fr.t), "count": int(b - a),
+               "total": int(len(fr.t)), "start": int(a),
                "first": int(fr.t[0]) if len(fr.t) else None, "last": int(fr.t[-1]) if len(fr.t) else None,
                "pre_clean_until": fr.pre_clean_until, "built": tf in BUILT}
         out.update(self._pack(fr, a, b))
@@ -273,7 +274,13 @@ class PriceDataFeed:
         px = float(price) if price not in (None, "") else None
         if px is not None and not (math.isfinite(px) and px > 0):
             raise FeedError(f"price must be a positive number, got {price!r}")
+        # Commission in pips is a straight line in the price for every symbol kind (constant for USD-quoted FX and
+        # crosses, proportional for metals / BTC and USD-based pairs), so two points give it exactly: [a, b].
+        ref = float(cm.get("ref_price") or 1.0)
+        c1, c2 = pkg.commission_pips(sym, ref), pkg.commission_pips(sym, 2 * ref)
+        slope = (c2 - c1) / ref
         return {"symbol": sym, "price": px if px is not None else cm.get("ref_price"),
+                "commission_line": [c1 - slope * ref, slope],
                 "pip": cm.get("pip"), "point": cm.get("point"), "spread_pip": cm.get("spread_pip"),
                 "commission_pip": pkg.commission_pips(sym, px),
                 "slippage_pip_per_fill": cm.get("slippage_pip_per_fill", 0.0),

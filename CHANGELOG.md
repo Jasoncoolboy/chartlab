@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- **Alerts** (owner, 2026-12-02: "an alert system where if we are running the chart and set an alert it could send to
+  my telegram or email or something"). `alerts.py`: a store (`workspace/alerts/`), an engine thread on priceData M1 BID
+  bars (re-read on a file change; close alerts only on complete bars), and senders for Telegram, SMTP e-mail and
+  webhooks (JSON, Discord, Slack, ntfy). Level, trend-line (follows its drawing) and zone alerts; once or every time
+  with a cool-down; expiry. The page: Alert dialog, right-click, an Alerts tab (pause, delete, log, channels with
+  *Send test* and *Find my chat id*), alert lines on the chart, a desktop notification and a sound. Secrets stay in a
+  git-ignored file or the environment and are never returned to the page or written into errors.
+- **Session boxes** (Tokyo, London, New York, Sydney; each market's local time, DST included) and **previous day / week /
+  month high-low** on the FTMO server calendar, drawn in the chart's own render pass; causal in replay.
+- **Replay scrub slider** (500 bars of the active chart, or a day to a year) and **practice trades** in replay: market /
+  limit / stop with stop and target, walked on priceData M1 BID with priceData's FTMO costs (spread once, commission
+  on both deals at the fill price, slippage per market fill), net R, stats and a journal in `workspace/practice/`.
+- **Look and View**: dark / light theme, colours, grid, crosshair, font, price-scale side, watermark, legend; a View
+  menu to show or hide grid, drawings, indicators, sessions, levels, alerts, trades, the setup overlay; a right-click
+  menu; a PNG screenshot; maximise one chart of a layout (Alt+Enter).
+- **Simultaneous edits**: drawings carry a revision; a save over a newer one is refused (409) and the chart offers keep
+  mine / load theirs / merge; other windows editing a symbol show a notice.
+- **More bars on a chart**: 500k / 300k / 200k / 120k by layout (a setting up to 2 million; about 1 KB a bar, measured:
+  364,403 EURUSD M5 bars = 365 MB of heap, loaded in 5.5 s), pages sized by the zoom (up to 100k), *Load all*.
+  `/api/bars` returns `total`; `/api/costs` returns `commission_line` (commission in pips at any price, equal to
+  priceData's `commission_pips`).
+- Tests: `test_alerts.py` (15: the engine equals a brute-force walk on real M1 / H1; fake Telegram / webhook / SMTP, no
+  real message), core node tests 17 (server clock, sessions across London DST, levels with a planted-leak control,
+  practice fills / exits / costs, cut tests), page tests 11 -> 17 (look and visibility, sessions and levels against
+  priceData D1 / W1 and causal in replay, the scrub slider cut test, a practice trade against an independent M1
+  re-walk, alerts from the page incl. a drawing link, the conflict banner and merge).
+
+### Changed
+
+- The global notes and seven engulfingCore scripts used `sys.path.insert(0, r"C:\personalCode")` for ChartLab; the
+  folder that contains it is `C:\personalCode\tradingProjects` (engulfingCore's copies left for the owner to commit).
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
