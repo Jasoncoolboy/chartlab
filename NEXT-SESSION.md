@@ -1,4 +1,7 @@
-## START HERE: Workstation round 2 = v0.6.0 (branch `workstation-20261202`, 2026-12-02, IN PROGRESS)
+## START HERE: Workstation round 2 = v0.6.0 (2026-12-02 -> 03, DONE, MERGED INTO MAIN: PR #3, `b08ef61`)
+
+**Next session:** nothing half-done. Open owner question: a live feed for real-time alerts (below). Ideas in
+docs/WORKSTATION_PLAN.md §7 "Next". Future edits on a new feature branch from main.
 
 **Owner's request (2026-12-02, second message):** do every "not done yet" item (sessions + previous day / week high-low,
 a replay scrub slider, practice trades in replay); the 120,000-bar cap: "any way to increase it or on demand hold more?";
@@ -30,8 +33,8 @@ global notes "and all the places"; "once complete this round of enhancements mer
 - [x] docs: README Workstation (v0.6.0 rows, keys, API), WORKSTATION_PLAN §8, CHANGELOG 0.6.0, `__version__` 0.6.0,
       project CLAUDE.md, in-page help.
 - [x] full suite: 246 tests OK in 210 s (2026-12-03).
-- [ ] commit on `workstation-20261202` (NOT agents.md,
-      PROJECT_SUMMARY.md, temp.txt, workspace/), push, PR to main, merge (owner asked), pull main, handover.
+- [x] committed `84e2808` on `workstation-20261202` (not agents.md, PROJECT_SUMMARY.md, temp.txt: the owner's), pushed,
+      PR #3 (v0.5.0 + v0.6.0) merged into main at the owner's request (`b08ef61`, 2026-12-03).
 
 **Alerts and data:** priceData is the only bar source (owner rule) and has no scheduled refresh, so the alert engine fires
 when new M1 bars land in priceData (it watches the files' mtimes). Real-time alerts need a live feed: a question for the owner.
