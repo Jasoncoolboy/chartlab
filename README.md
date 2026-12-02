@@ -92,6 +92,41 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
+## Workstation: a local TradingView-style desk (v0.5.0)
+
+```bash
+python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
+```
+
+A local server charts **any of priceData's 33 symbols on any of 21 timeframes on demand**, and the page talks only to
+it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
+are; the workstation can freeze a chart into one (**Export**). Plan, library benchmark and status:
+`docs/WORKSTATION_PLAN.md`.
+
+| | |
+|---|---|
+| **Data** | priceData only: FTMO BID, the clean years from 2022 (the price-verified FX pre-clean years on request, labelled). Native M1 M5 M15 M30 H1 H4 D1 W1 MN, plus MT5's M2 M3 M4 M6 M10 M12 M20 H2 H3 H6 H8 H12 built from M1 on the FTMO server clock (server-midnight grid). Scrolling pages bars in (3,000 a page, at most 120,000 on a chart). The data badge carries priceData's verdict and ChartLab's M1 check. |
+| **Charts** | candles, bars, hollow, Heikin Ashi, line, area · Lin / Log / % · MYT / UTC (UTC inside) · magnet: weak (snaps within 20 px), strong (OHLC), off |
+| **Indicators** | SMA EMA WMA Bollinger Donchian on price; RSI MACD ATR Stochastic Volume in their own panes; parameters, colour, hide, remove. Computed in the page from the chart's bars: bar i reads bars up to i (node cut test with a planted leak), values equal a pandas reference on real bars. |
+| **Drawings** | 71 TradingView-style tools from lightweight-charts-drawing: lines and channels, fib / Gann / pitchforks, patterns and Elliott waves, long / short position, ranges, anchored VWAP, volume profile, shapes, brushes, text. Undo / redo, Objects list (find, hide, lock, delete). Saved per symbol in `workspace/drawings/<SYMBOL>.json` in **UTC**, so Python can read the zones you draw. |
+| **Position tool** | target and stop in price, % and pips; the RR and the **net R after priceData's FTMO costs** (market entry: the target pays 1 market fill, the stop 2). The drawing library's own P&L (a walk on BID bars without spread or costs) is not shown. |
+| **Layouts** | 1, 2, 2 stacked, 1 + 2, 3, 2 × 2, 3 × 2, 4 × 2 charts on a screen, and the triads D1·H4·H1, H4·H1·M15, W1·D1·H4. Sync crosshair, scroll / zoom, symbol, replay time. **New window** opens another window that stays in sync (a second screen). Each window keeps its own layout in `workspace/layout.json`. |
+| **Replay** | click a bar or type a time, then play (0.5 to 10 a second) or step one bar of the active chart, or 1 / 5 / 15 / 60 minutes. One UTC cursor drives every chart and window; on every timeframe the bar still forming is built from the M1 bars that opened before the cursor. Indicators and setup marks see only what is known by then. Tested bar for bar against `pricedata.aggregate_m1` on M1 cut at the cursor, M5 to MN, across both US DST switches. |
+| **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
+| **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
+
+Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del** remove the selected drawing · **Ctrl+Z / Ctrl+Y**
+· **/** indicators · **Shift+R** replay · **Space** play / pause · **Shift+→** step · **[ ]** setups · **← →** pan · **+ −** zoom.
+
+API (JSON, times in UTC epoch seconds): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1]`,
+`/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
+`GET|PUT /api/layout`, `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`. The workspace
+folder (`--workspace`, default `chartlab/workspace`) is git-ignored. Libraries: lightweight-charts 5.3.0 and
+lightweight-charts-drawing 0.11.2, vendored and pinned (`assets/workstation/lib/README.md`). Test handle in the console:
+`WS.debug()`.
+
+A chart is a picture, not evidence: the workstation draws what it is given and checks no system for look-ahead.
+
 Commands below use `python`. On macOS/Linux use `python3`; on Windows `python3` is often
 only a Microsoft Store shim, so `python` is the safe spelling.
 
@@ -195,7 +230,7 @@ A bar still forming when M1 ends is left out of an M1 build, as the native files
 
 ```python
 import sys
-sys.path.insert(0, r"C:\personalCode")              # the folder that CONTAINS "chartlab"
+sys.path.insert(0, r"C:\personalCode\tradingProjects")   # the folder that CONTAINS "chartlab"
 from chartlab import pricedata, chart
 
 spec = pricedata.build_spec(
@@ -322,9 +357,12 @@ chartlab/
 ├── LICENSE             # MIT
 ├── CHANGELOG.md        # release history
 ├── chart.py            # stdlib-only generator: spec -> HTML  (the copyable unit)
+├── server.py           # the workstation's local server (`python run.py serve`)
+├── feeds.py            # PriceDataFeed: bars, built timeframes, paging, replay bins, notes, costs
 ├── assets/
-│   ├── viewer.html                 # TradingView-style viewer template
-│   └── lightweight-charts...js     # vendored charting library
+│   ├── viewer.html                 # TradingView-style viewer template (static pages)
+│   ├── lightweight-charts...js     # vendored charting library (v4.2.0, static pages)
+│   └── workstation/                # the workstation page: index.html, app.js, core.js, ws.css, lib/ (v5.3.0 + drawing)
 ├── docs/
 │   ├── CHART_SPEC.md               # full JSON schema reference
 │   └── AI_INTEGRATION.md           # how to wire it into another system
@@ -335,6 +373,10 @@ chartlab/
 │   ├── test_pipeline.py            # export / priceData adapter + M1 check / setups (needs pandas)
 │   ├── test_sources.py             # FTMO<->UTC clock, identification, real-Dukascopy cross-check
 │   ├── test_viewer.py              # runs pages in headless Edge/Chrome: what is actually drawn
+│   ├── test_workstation_server.py  # feed + server: built TFs, paging, replay bins, costs, security, export
+│   ├── test_workstation_page.py    # the workstation in headless Edge: replay cut test, drawings, setups, export
+│   ├── workstation_core.test.js    # node: indicators causal (planted leak caught), replay folding
+│   ├── cdp.py                      # minimal headless-Edge driver (DevTools protocol)
 │   └── test_engine.py              # legacy engine: swap at 00:00 FTMO server, Wed->Thu x3
 ├── sources.py          # FTMO vs Dukascopy: identification, UTC conversion, overlay clocks
 ├── pricedata.py        # FTMO priceData loader (strict, UTC, clean years) + manifest verdict + costs + build_spec
@@ -384,12 +426,16 @@ pandas/pyarrow; their real-data classes read the priceData folder and the packag
 library (`C:\personalCode\tradingProjects\mtf-regime-engine-v22.4\data\library`) and skip when those are absent.
 `test_viewer.py` loads rendered pages in a headless Edge or Chrome and reads back what the viewer
 painted (`window.ChartLab.debug()`); it skips when no browser is found (`CHARTLAB_BROWSER` points
-at one). About 10 s. The whole suite takes about a minute.
+at one). About 10 s. `test_workstation_server.py` runs the feed and the server in process (about 50 s);
+`test_workstation_page.py` drives the workstation in headless Edge through the real server (needs Edge and the
+`websockets` package) and runs `workstation_core.test.js` and an indicator parity check with node; about 40 s. The whole
+suite (225 tests) takes about 2.5 minutes.
 
 ## Documentation
 
 - `docs/CHART_SPEC.md` — every field of the JSON spec.
 - `docs/AI_INTEGRATION.md` — the minimal contract for other systems/AIs.
+- `docs/WORKSTATION_PLAN.md` — the workstation: why, the library benchmark, phases and status.
 - `CHANGELOG.md` — release history.
 
 ## License

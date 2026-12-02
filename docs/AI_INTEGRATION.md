@@ -149,7 +149,7 @@ MYT / UTC switch in the page. The data is never shifted.
 
 ```python
 import sys
-sys.path.insert(0, r"C:\personalCode")          # the folder that CONTAINS "chartlab"
+sys.path.insert(0, r"C:\personalCode\tradingProjects")   # the folder that CONTAINS "chartlab"
 from chartlab import pricedata, chart, sources
 
 spec = pricedata.build_spec("EURUSD", ["M15", "H1", "H4"], max_bars=3000,

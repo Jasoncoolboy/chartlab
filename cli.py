@@ -420,6 +420,11 @@ def cmd_rows(args):
         print("gallery", chart.gallery(OUT / "charts", title="Charts", subtitle="offline pages"))
 
 
+def cmd_serve(args):
+    from . import server
+    server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="chartlab")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -554,6 +559,15 @@ def main(argv=None):
     p.add_argument("--no-m1-check", action="store_true", help=check_help)
     p.add_argument("--pre-clean", action="store_true", help=pre_clean_help)
     p.set_defaults(func=cmd_rows)
+
+    p = sub.add_parser("serve", help="the ChartLab Workstation: a local server + chart page on priceData "
+                                     "(http://127.0.0.1:8765/, this PC only)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--root", default=None, help="priceData root (default PRICEDATA_ROOT or the usual folder)")
+    p.add_argument("--workspace", default=None, help="folder for drawings, layouts, setups and exports "
+                                                     "(default chartlab/workspace, git-ignored)")
+    p.add_argument("--open", action="store_true", help="open the page in the default browser")
+    p.set_defaults(func=cmd_serve)
 
     args = parser.parse_args(argv)
     try:

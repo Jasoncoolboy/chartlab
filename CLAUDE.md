@@ -4,6 +4,14 @@ Offline TradingView-style HTML charts and setup pages for any system, from FTMO 
 true UTC inside, Malaysian time on screen. Source of truth: `README.md`, `docs/AI_INTEGRATION.md`,
 `NEXT-SESSION.md`. A page is a picture, not evidence.
 
+## Workstation (v0.5.0, 2026-12-02)
+
+`python run.py serve` = the local TradingView-style desk (server.py, feeds.py, assets/workstation/); README
+"Workstation", docs/WORKSTATION_PLAN.md (library benchmark, status). The static viewers stay on lightweight-charts 4.2.0
+(engulfingCore calls v4 APIs through `ChartLab.api()`); the workstation alone uses 5.3.0 + lightweight-charts-drawing.
+Owner's drawings / layouts / setups / exports live in `workspace/` (git-ignored). From Python, the folder that
+CONTAINS chartlab is `C:\personalCode\tradingProjects`.
+
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 
 ✅ **SWITCHED 2026-09-27** (priceData `todo.md` project #9; released as **v0.4.0**, pushed with tags). Tests 166 → 184

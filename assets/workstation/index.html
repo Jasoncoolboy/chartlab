@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChartLab Workstation</title>
+<link rel="stylesheet" href="/ws/ws.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232962ff'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div class="brand" title="ChartLab Workstation"><span class="lg">CL</span></div>
+    <div class="grp">
+      <input id="symIn" list="symList" spellcheck="false" autocomplete="off" title="Symbol of the active chart (type, Enter)">
+      <datalist id="symList"></datalist>
+    </div>
+    <div class="grp" id="tfQuick"></div>
+    <button class="tb" id="tfMore" title="Every timeframe">&#9662;</button>
+    <span class="sep"></span>
+    <div class="grp seg" id="styleSeg" title="Chart style">
+      <button class="tb" data-style="candles" title="Candles">Candles</button>
+      <button class="tb" data-style="bars" title="OHLC bars">Bars</button>
+      <button class="tb" data-style="hollow" title="Hollow candles">Hollow</button>
+      <button class="tb" data-style="heikin" title="Heikin Ashi">HA</button>
+      <button class="tb" data-style="line" title="Line: closes only">Line</button>
+      <button class="tb" data-style="area" title="Area">Area</button>
+    </div>
+    <button class="tb" id="btnInd" title="Indicators (/)">Indicators</button>
+    <span class="sep"></span>
+    <div class="grp seg" id="scaleSeg" title="Price scale">
+      <button class="tb" data-scale="0">Lin</button>
+      <button class="tb" data-scale="1">Log</button>
+      <button class="tb" data-scale="2">%</button>
+    </div>
+    <span class="sep"></span>
+    <div class="grp seg" id="tzSeg" title="Display time zone (the data is UTC)">
+      <button class="tb" data-tz="MYT">MYT</button>
+      <button class="tb" data-tz="UTC">UTC</button>
+    </div>
+    <span class="flex"></span>
+    <button class="tb" id="btnLayout" title="Charts on this screen">Layout</button>
+    <button class="tb" id="btnSync" title="What the charts share">Sync</button>
+    <button class="tb" id="btnReplay" title="Bar replay (Shift+R)">Replay</button>
+    <button class="tb" id="btnGoto" title="Go to date (Alt+G)">Go to</button>
+    <button class="tb" id="btnExport" title="Freeze this chart as a static ChartLab page">Export</button>
+    <button class="tb" id="btnWindow" title="Open another synced window (second screen)">New window</button>
+    <button class="tb" id="btnHelp" title="Keys and notes">?</button>
+  </header>
+  <div id="main">
+    <nav id="tools"></nav>
+    <div id="grid"></div>
+    <aside id="side">
+      <div class="tabs">
+        <button class="tab" data-side="watch">Watchlist</button>
+        <button class="tab" data-side="setups">Setups</button>
+        <button class="tab" data-side="objects">Objects</button>
+        <button class="tab" data-side="close" title="Hide the panel">&raquo;</button>
+      </div>
+      <div class="sidebody" id="sideWatch"></div>
+      <div class="sidebody" id="sideSetups">
+        <div class="row"><select id="setFile"></select><button class="tb" id="setPaste" title="Paste setup rows (JSON)">Paste</button></div>
+        <div class="row small" id="setInfo"></div>
+        <div id="setList"></div>
+        <div class="row small muted">Click a setup to show it. [ and ] step through. Files: workspace/setups/*.json</div>
+      </div>
+      <div class="sidebody" id="sideObjects"></div>
+    </aside>
+  </div>
+  <div id="replayBar" class="hide">
+    <b>Replay</b>
+    <button class="tb" id="rpPick" title="Click a bar on the chart to start there">Select bar</button>
+    <input id="rpDate" placeholder="YYYY-MM-DD HH:MM" spellcheck="false" title="Start time in the display zone">
+    <button class="tb" id="rpGo">Start</button>
+    <span class="sep"></span>
+    <button class="tb" id="rpPlay" title="Play / pause (Space)">&#9654;</button>
+    <button class="tb" id="rpStep" title="One bar of the active chart (Shift+&rarr;)">&#9197;</button>
+    <select id="rpSpeed" title="Bars per second">
+      <option value="0.5">0.5/s</option><option value="1" selected>1/s</option><option value="2">2/s</option>
+      <option value="4">4/s</option><option value="10">10/s</option>
+    </select>
+    <select id="rpUnit" title="Step size">
+      <option value="tf" selected>1 bar of the active chart</option><option value="60">1 minute</option>
+      <option value="300">5 minutes</option><option value="900">15 minutes</option><option value="3600">1 hour</option>
+    </select>
+    <span id="rpTime" class="muted"></span>
+    <span class="flex"></span>
+    <button class="tb" id="rpExit">Exit replay</button>
+  </div>
+  <footer id="status">
+    <span id="stCell"></span>
+    <span id="stBar"></span>
+    <span class="flex"></span>
+    <span id="stMsg"></span>
+    <span id="stNotes" class="badge hide" title="Data notes"></span>
+    <span id="stFeed" class="muted"></span>
+  </footer>
+</div>
+<div id="pop" class="hide"></div>
+<div id="modal" class="hide"><div class="box"><div class="mh"><b id="mTitle"></b><span class="flex"></span><button class="x" id="mClose">&times;</button></div><div id="mBody"></div></div></div>
+<script src="/ws/lib/lightweight-charts-5.3.0.standalone.production.js"></script>
+<script src="/ws/lib/lightweight-charts-drawing-0.11.2.umd.js"></script>
+<script src="/ws/core.js"></script>
+<script src="/ws/app.js"></script>
+</body>
+</html>

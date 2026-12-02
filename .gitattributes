@@ -1,0 +1,2 @@
+# Vendored libraries: keep their exact bytes (assets/workstation/lib/README.md lists their sha256)
+assets/workstation/lib/*.js -text

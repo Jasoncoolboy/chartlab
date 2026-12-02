@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+### Added
+
+- **Workstation** (owner, 2026-12-02: "an advanced charting tool replacement of TradingView", then: the local
+  workstation, keep making frozen static pages, a setups list that shows a clicked setup on the chart, "the best of the
+  best" library, "multi screen or multi chart on one screen"). `python run.py serve` starts a local server
+  (`server.py`, 127.0.0.1 only, Host / Origin checked) with a priceData feed (`feeds.py`) and a new page
+  (`assets/workstation/`): any of 33 symbols on 21 timeframes (MT5's M2..H12 built from M1 on the FTMO server clock),
+  paging both ways, six chart styles, Lin / Log / %, MYT / UTC, ten indicators in panes, 71 drawing tools saved per symbol
+  in UTC, a position tool with the net R after priceData's costs, 1 to 8 charts on a screen with sync, synced extra
+  windows, causal multi-timeframe bar replay from M1, a setups panel and Export to a static page. README "Workstation".
+- `pricedata.BUILT_RULES` / `BUILT_SEC`: `aggregate_m1` and `bin_end` also build MT5's M2 M3 M4 M6 M10 M12 M20 H2 H3 H6
+  H8 H12.
+- Vendored for the workstation only: lightweight-charts 5.3.0 (Apache-2.0) and lightweight-charts-drawing 0.11.2 (MIT),
+  chosen on a benchmark on real EURUSD M1 (docs/WORKSTATION_PLAN.md). The static viewers keep lightweight-charts 4.2.0:
+  engulfingCore's pages call its v4 API through `ChartLab.api()`.
+- Tests: `test_workstation_server.py` (16), `test_workstation_page.py` (11: headless Edge through the real server, the
+  replay cut test M5..MN across both US DST switches with its audit power, drawings in UTC, setups, export, a second
+  window; node: indicators causal with a planted leak, values equal a pandas reference with planted defects caught).
+  Suite 198 -> 225.
+
+### Fixed
+
+- README and `docs/AI_INTEGRATION.md`: the folder that contains `chartlab` is `C:\personalCode\tradingProjects`, not
+  `C:\personalCode`.
+
 ## [0.4.3] - 2026-10-29
 
 ### Added

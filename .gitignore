@@ -24,3 +24,6 @@ env/
 # Local pipeline data / artifacts
 data/
 out/
+
+# Workstation: the owner's drawings, layouts, setup files and exports
+workspace/
