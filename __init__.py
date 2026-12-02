@@ -1,4 +1,4 @@
 """ChartLab: real-data trading engine plus an offline chart generator."""
 
-__version__ = "0.4.3"
+__version__ = "0.6.0"
 __all__ = ["chart", "__version__"]

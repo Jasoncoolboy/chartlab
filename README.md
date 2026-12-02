@@ -92,6 +92,50 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
+## Workstation: a local TradingView-style desk (v0.6.0)
+
+```bash
+python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
+```
+
+A local server charts **any of priceData's 33 symbols on any of 21 timeframes on demand**, and the page talks only to
+it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
+are; the workstation can freeze a chart into one (**Export**). Plan, library benchmark and status:
+`docs/WORKSTATION_PLAN.md`.
+
+| | |
+|---|---|
+| **Data** | priceData only: FTMO BID, the clean years from 2022 (the price-verified FX pre-clean years on request, labelled). Native M1 M5 M15 M30 H1 H4 D1 W1 MN, plus MT5's M2 M3 M4 M6 M10 M12 M20 H2 H3 H6 H8 H12 built from M1 on the FTMO server clock (server-midnight grid). Scrolling pages bars in (3,000 a page, more when zoomed out, up to 100,000). A chart keeps 500,000 bars when it is alone on screen, 300,000 with two charts, 200,000 with up to four, 120,000 beyond (Settings > Data: up to 2 million; about 1 KB of browser memory a bar, measured); **Load all** (right-click) pulls a whole history that fits. The data badge carries priceData's verdict and ChartLab's M1 check. |
+| **Charts** | candles, bars, hollow, Heikin Ashi, line, area · Lin / Log / % · MYT / UTC (UTC inside) · magnet: weak (snaps within 20 px), strong (OHLC), off |
+| **Look and View** | ⚙ settings: dark / light theme, background, candle colours, grid (vertical / horizontal / colour), crosshair style, font size, price scale left or right; saved per window and shared with the other windows. **View** turns on and off: grid, drawings, indicators, session boxes, previous-period levels, alert lines, practice trades, the setup overlay, the watermark, the legend. Right-click a chart: alert at that price, a horizontal line, buy / sell limit or stop in replay, copy the price, reset the view, hide drawings / indicators / grid, screenshot (PNG), maximise, settings. **Alt+Enter** maximises the active chart of a layout. |
+| **Sessions and levels** | Tokyo, London and New York boxes (Sydney available) in each market's own local time, daylight saving included, on timeframes up to H1: the high-low of the bars that opened in the session; names, hours, zones and colours editable. Previous day / week / month high and low (PDH PDL, PWH PWL, PMH PML) on the FTMO server calendar (the day starts at 17:00 New York; W1 opens Sunday 00:00 server as MT5 builds it), up to H4 / D1 / W1. In replay both read only bars that opened before the cursor; a period counts once it has ended (node cut tests with a planted leak, page test against priceData's D1 / W1). |
+| **Indicators** | SMA EMA WMA Bollinger Donchian on price; RSI MACD ATR Stochastic Volume in their own panes; parameters, colour, hide, remove. Computed in the page from the chart's bars: bar i reads bars up to i (node cut test with a planted leak), values equal a pandas reference on real bars. |
+| **Drawings** | 71 TradingView-style tools from lightweight-charts-drawing: lines and channels, fib / Gann / pitchforks, patterns and Elliott waves, long / short position, ranges, anchored VWAP, volume profile, shapes, brushes, text. Undo / redo, Objects list (find, hide, lock, delete). Saved per symbol in `workspace/drawings/<SYMBOL>.json` in **UTC**, so Python can read the zones you draw. |
+| **Position tool** | target and stop in price, % and pips; the RR and the **net R after priceData's FTMO costs** (market entry: the target pays 1 market fill, the stop 2). The drawing library's own P&L (a walk on BID bars without spread or costs) is not shown. |
+| **Layouts** | 1, 2, 2 stacked, 1 + 2, 3, 2 × 2, 3 × 2, 4 × 2 charts on a screen, and the triads D1·H4·H1, H4·H1·M15, W1·D1·H4. Sync crosshair, scroll / zoom, symbol, replay time. **New window** opens another window that stays in sync (a second screen). Each window keeps its own layout in `workspace/layout.json`. |
+| **Replay** | click a bar or type a time, then play (0.5 to 10 a second) or step one bar of the active chart, or 1 / 5 / 15 / 60 minutes. One UTC cursor drives every chart and window; on every timeframe the bar still forming is built from the M1 bars that opened before the cursor. Indicators and setup marks see only what is known by then. Tested bar for bar against `pricedata.aggregate_m1` on M1 cut at the cursor, M5 to MN, across both US DST switches. The **slider** spans 500 bars of the active chart (or a day to a year) around the start: forward up to two days it folds the M1 bars in, further or backwards it rebuilds every chart at the new cursor (page-tested causal). |
+| **Practice trades** | in replay, **Trade** tab or **Shift+B / Shift+S**: market, limit or stop orders with a stop (required, its R; empty = 2 × ATR14 in pips) and an optional target, in pips or prices; break-even, close, cancel. An order acts from the next M1 bar (the one opening at the cursor); fills and exits are walked on priceData's M1 BID bars with **priceData's FTMO costs**: the spread once (a long buys the ask, a short's stop and target trigger on the ask), commission on both deals at the fill price, slippage per market fill (stops and market orders), a stop wins a bar that holds both. Net R, win rate, PF and drawdown in the tab; the journal is saved in `workspace/practice/`. Going back in time saves the session and starts a new one (a trade cannot be taken twice). Page test: a trade's fill, exit and net R equal an independent re-walk of priceData M1. |
+| **Alerts** | 🔔 **Alert**, right-click > Add alert, or a drawing's alert (right-click with a line, ray or rectangle selected): crossing, crossing up / down, at or above / below, a bar closing above / below (M1..H12, D1), entering / exiting a zone; once or every time with a cool-down; an expiry; a message. A trend-line alert follows the line in TIME (the dashed orange path on the chart; across a weekend it bends away from the drawn line, which is straight in bars), and moves with its drawing. Checked by the server (`alerts.py`) on priceData M1 BID bars every 15 s, so it works with the page closed; it fires when **priceData gets the bar** (`update_data.py`): there is no live feed yet. Sent to this page (notification + sound), **Telegram** (a bot token + chat id; *Find my chat id*), **e-mail** (SMTP, e.g. a Gmail app password) or a **webhook** (JSON, Discord, Slack, ntfy); *Send test* on each. Settings in `workspace/alerts/config.json` (git-ignored) or the environment (`CHARTLAB_TELEGRAM_TOKEN`, `CHARTLAB_TELEGRAM_CHAT_ID`, `CHARTLAB_SMTP_PASSWORD`); the page never gets the token or password back. Fired alerts: `workspace/alerts/events.jsonl`. |
+| **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
+| **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
+| **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
+
+Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del** remove the selected drawing · **Ctrl+Z / Ctrl+Y**
+· **/** indicators · **Shift+R** replay · **Space** play / pause · **Shift+→** step · **Shift+B / Shift+S** practice buy / sell
+· **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups · **← →** pan · **+ −** zoom.
+
+API (JSON, times in UTC epoch seconds): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1]`,
+`/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
+`GET|PUT /api/layout`, `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
+/api/alerts`, `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
+/api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
+revision it was loaded at): a stale one gets 409 with the saved drawings. The workspace
+folder (`--workspace`, default `chartlab/workspace`) is git-ignored. Libraries: lightweight-charts 5.3.0 and
+lightweight-charts-drawing 0.11.2, vendored and pinned (`assets/workstation/lib/README.md`). Test handle in the console:
+`WS.debug()`.
+
+A chart is a picture, not evidence: the workstation draws what it is given and checks no system for look-ahead.
+
 Commands below use `python`. On macOS/Linux use `python3`; on Windows `python3` is often
 only a Microsoft Store shim, so `python` is the safe spelling.
 
@@ -195,7 +239,7 @@ A bar still forming when M1 ends is left out of an M1 build, as the native files
 
 ```python
 import sys
-sys.path.insert(0, r"C:\personalCode")              # the folder that CONTAINS "chartlab"
+sys.path.insert(0, r"C:\personalCode\tradingProjects")   # the folder that CONTAINS "chartlab"
 from chartlab import pricedata, chart
 
 spec = pricedata.build_spec(
@@ -322,9 +366,12 @@ chartlab/
 ├── LICENSE             # MIT
 ├── CHANGELOG.md        # release history
 ├── chart.py            # stdlib-only generator: spec -> HTML  (the copyable unit)
+├── server.py           # the workstation's local server (`python run.py serve`)
+├── feeds.py            # PriceDataFeed: bars, built timeframes, paging, replay bins, notes, costs
 ├── assets/
-│   ├── viewer.html                 # TradingView-style viewer template
-│   └── lightweight-charts...js     # vendored charting library
+│   ├── viewer.html                 # TradingView-style viewer template (static pages)
+│   ├── lightweight-charts...js     # vendored charting library (v4.2.0, static pages)
+│   └── workstation/                # the workstation page: index.html, app.js, core.js, ws.css, lib/ (v5.3.0 + drawing)
 ├── docs/
 │   ├── CHART_SPEC.md               # full JSON schema reference
 │   └── AI_INTEGRATION.md           # how to wire it into another system
@@ -335,6 +382,10 @@ chartlab/
 │   ├── test_pipeline.py            # export / priceData adapter + M1 check / setups (needs pandas)
 │   ├── test_sources.py             # FTMO<->UTC clock, identification, real-Dukascopy cross-check
 │   ├── test_viewer.py              # runs pages in headless Edge/Chrome: what is actually drawn
+│   ├── test_workstation_server.py  # feed + server: built TFs, paging, replay bins, costs, security, export
+│   ├── test_workstation_page.py    # the workstation in headless Edge: replay cut test, drawings, setups, export
+│   ├── workstation_core.test.js    # node: indicators causal (planted leak caught), replay folding
+│   ├── cdp.py                      # minimal headless-Edge driver (DevTools protocol)
 │   └── test_engine.py              # legacy engine: swap at 00:00 FTMO server, Wed->Thu x3
 ├── sources.py          # FTMO vs Dukascopy: identification, UTC conversion, overlay clocks
 ├── pricedata.py        # FTMO priceData loader (strict, UTC, clean years) + manifest verdict + costs + build_spec
@@ -384,12 +435,17 @@ pandas/pyarrow; their real-data classes read the priceData folder and the packag
 library (`C:\personalCode\tradingProjects\mtf-regime-engine-v22.4\data\library`) and skip when those are absent.
 `test_viewer.py` loads rendered pages in a headless Edge or Chrome and reads back what the viewer
 painted (`window.ChartLab.debug()`); it skips when no browser is found (`CHARTLAB_BROWSER` points
-at one). About 10 s. The whole suite takes about a minute.
+at one). About 10 s. `test_workstation_server.py` runs the feed and the server in process (about 50 s);
+`test_workstation_page.py` drives the workstation in headless Edge through the real server (needs Edge and the
+`websockets` package) and runs `workstation_core.test.js` and an indicator parity check with node; about 80 s.
+`test_alerts.py` checks the alert rules, the engine against a brute-force walk on real bars and the senders against
+local fakes (no real message is sent). The whole suite (246 tests) takes about 3.5 minutes.
 
 ## Documentation
 
 - `docs/CHART_SPEC.md` — every field of the JSON spec.
 - `docs/AI_INTEGRATION.md` — the minimal contract for other systems/AIs.
+- `docs/WORKSTATION_PLAN.md` — the workstation: why, the library benchmark, phases and status.
 - `CHANGELOG.md` — release history.
 
 ## License

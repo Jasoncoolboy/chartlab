@@ -1,3 +1,83 @@
+## START HERE: Workstation round 2 = v0.6.0 (branch `workstation-20261202`, 2026-12-02, IN PROGRESS)
+
+**Owner's request (2026-12-02, second message):** do every "not done yet" item (sessions + previous day / week high-low,
+a replay scrub slider, practice trades in replay); the 120,000-bar cap: "any way to increase it or on demand hold more?";
+two windows editing drawings: "warn the user if a simultaneous edit is going on"; "find all the best and efficient to make
+a charting platform: customization of the interface looks, grids and indicators and drawings toggled on and off, enhance
+UI/UX"; "plan and implement an alert system ... send to my telegram or email or something"; fix the chartlab path in the
+global notes "and all the places"; "once complete this round of enhancements merge into main".
+
+**Plan (docs/WORKSTATION_PLAN.md §8 has the detail):**
+- [x] Paths: `~/.claude/CLAUDE.md` ChartLab line -> `C:\personalCode\tradingProjects`; the same wrong line fixed in 7
+      engulfingCore scripts (bytes replace, CRLF kept, NOT committed there: the owner commits engulfingCore). Memory
+      `windows-path-format` (the `C:\c\` mistake: never hand `/c/...` to a native program).
+- [x] core.js: server clock (= New York + 7 h) and market zones via Intl; sessions (Tokyo / London / NY, local market
+      time, DST-correct); previous day / week / month levels; the practice-trade engine (BID bars, priceData costs).
+      Node tests 17/17 (cut tests + a planted-leak control for the levels).
+- [x] server: drawings revision (409 on a stale save); `alerts.py` (store, engine thread, Telegram / e-mail / webhook);
+      practice journal; pages up to 100k bars, `total` in /api/bars; `commission_line` in /api/costs (= priceData's
+      commission_pips exactly on EURUSD, XAUUSD, USDJPY, EURGBP, BTCUSD). tests/test_alerts.py 15/15 (engine = a
+      brute-force walk on real M1 / H1; fake Telegram / webhook / SMTP, no real message), test_workstation_server 16/16.
+- [x] page (app.js, index.html, ws.css, 2026-12-03): Overlay primitive (session boxes, PD / PW / PM levels, trend-line
+      and zone alert shapes), replay scrub slider, practice panel (walks serialised: no M1 bar walked twice; a backward
+      jump archives the session), alerts UI (dialog, Alerts tab, channels with Send test / Find my chat id, chart lines,
+      notification + sound), conflict banner + presence, look settings + View menu, right-click menu, screenshot,
+      maximise, bars per chart by layout + Load all. Bug found by looking at a screenshot: LWC 5's
+      `logicalToCoordinate` answers 0 for a FRACTIONAL logical index (every box at x = 0); `xOf` interpolates.
+- [x] page tests 11 -> 17 (all pass, ~80 s); screenshots looked at (sessions + levels M15, alerts, light theme +
+      right-click, replay + practice). Measured: 1.01 KB of JS heap a bar (EURUSD M5 364,403 bars = 365 MB, Load all
+      5.5 s, zoomed-out pan ~39 ms a frame).
+- [x] docs: README Workstation (v0.6.0 rows, keys, API), WORKSTATION_PLAN §8, CHANGELOG 0.6.0, `__version__` 0.6.0,
+      project CLAUDE.md, in-page help.
+- [x] full suite: 246 tests OK in 210 s (2026-12-03).
+- [ ] commit on `workstation-20261202` (NOT agents.md,
+      PROJECT_SUMMARY.md, temp.txt, workspace/), push, PR to main, merge (owner asked), pull main, handover.
+
+**Alerts and data:** priceData is the only bar source (owner rule) and has no scheduled refresh, so the alert engine fires
+when new M1 bars land in priceData (it watches the files' mtimes). Real-time alerts need a live feed: a question for the owner.
+
+**Background jobs:** none (the suite runs in the foreground of a session). Tests: `python -m unittest discover -s tests`
+(~3-5 min). **Owner question still open:** a live feed for real-time alerts (priceData-only rule).
+
+## Workstation build, round 1 = v0.5.0 (branch `workstation-20261202`, 2026-12-02, DONE)
+
+**Owner's request (2026-12-02):** "go through temp.txt ... enhance our chartlab tool. Goal: an advanced charting tool that
+replaces TradingView; priceData for now, better data feeds later." Then, on the plan (docs/WORKSTATION_PLAN.md):
+1. "yes" to the local workstation, AND keep the chart code able to make individual frozen static pages; and "if provided
+   info, if clicked, will populate the setup and show on the chart" (a setups list: click one -> the chart shows it).
+2. Library: "which is better and more efficient and faster. Do research for the best of the best and implement; we need to
+   recreate TradingView or a better charting tool."
+3. "Keep the phases and add multi screen or multi chart on one screen."
+
+**Plan:** docs/WORKSTATION_PLAN.md (phases P1 server + workstation page, P2 drawings + position tool, P3 causal multi-TF
+replay, P4 multi-chart on one screen + multi-window sync, P5 indicators + sessions). Static viewers stay frozen
+(engulfingCore calls lightweight-charts v4 APIs through `ChartLab.api()`).
+
+**Status (2026-12-02, end of session): v0.5.0 built, 225 tests pass, committed on `workstation-20261202` and pushed.**
+Plan + benchmark + per-phase status: docs/WORKSTATION_PLAN.md §6-§7. Use: README "Workstation".
+- [x] Research + benchmark (headless Edge, real EURUSD M1): lightweight-charts 5.3 fastest on every timing; KLineChart
+      4 s a frame zoomed out and 116 ms to append a bar at 20 k. Decision: LWC 5.3 + lightweight-charts-drawing 0.11.2,
+      vendored in assets/workstation/lib (README there: licences, sha256).
+- [x] P1 `server.py` + `feeds.py` + `assets/workstation/` (index.html, app.js, core.js, ws.css); `python run.py serve`.
+- [x] P2 drawings (71 tools, saved per symbol in UTC in workspace/drawings), undo / redo, Objects list, position tool
+      labels by ChartLab with net R after priceData costs (the plugin's own BID-only P&L is hidden on purpose).
+- [x] Setups panel (workspace/setups/*.json, Paste, click, `[ ]`, `/?setups=&setup=`) + Export to a static page.
+- [x] P3 causal replay (one UTC cursor, forming bars folded from M1 by the server's bins), cut-tested M5..MN.
+- [x] P4 layouts 1..8 + triads, sync crosshair / time / symbol / replay, extra windows via BroadcastChannel.
+- [ ] P5 rest: sessions (Asia / London / NY), previous day / week high-low; replay scrub slider; practice orders in replay
+      walked on M1 with priceData costs; a Python reader for workspace/drawings; `?spec=` in the workstation.
+- Tests: `python -m unittest discover -s tests` (225, ~4 min). The page tests need Edge + `websockets` (tests/cdp.py
+  drives Edge over the DevTools protocol, throw-away profile).
+
+**Known limits:** a chart holds at most 120,000 bars; replay pages older bars but not newer ones; the replay buffer
+restarts itself past 150,000 M1 (a short reload); drawings from two windows on one symbol: the last save wins.
+
+**For the owner:** delete the stray folder `C:\c\` (only test files written there by mistake on 2026-12-02; the
+safety check blocked removing it from here). The owner's untracked `agents.md`, `PROJECT_SUMMARY.md`, `temp.txt` are
+left alone (not committed).
+
+**Background jobs:** none.
+
 ## v0.4.3 level-line zones (2026-10-29, Claude, branch `level-line-zones-20261029`)
 
 engulfingCore owner: "the yellow line showing screenshot entry please make it thinner". A zone with `style: "line"` (or

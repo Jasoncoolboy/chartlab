@@ -68,6 +68,11 @@ M1_RULES = {"M5": "5min", "M15": "15min", "M30": "30min", "H1": "1h", "H4": "4h"
 PERIOD_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
 _AGG = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
 M1_TOL = 1e-6                        # an O/H/L/C difference beyond this is a mismatch (as priceData)
+# MT5 timeframes priceData does not store, built from M1 for the workstation (``feeds.py``). Each one divides a day, so
+# its bins sit on server midnight whatever the first loaded bar is: paging in older history never moves a boundary.
+BUILT_RULES = {"M2": "2min", "M3": "3min", "M4": "4min", "M6": "6min", "M10": "10min", "M12": "12min",
+               "M20": "20min", "H2": "2h", "H3": "3h", "H6": "6h", "H8": "8h", "H12": "12h"}
+BUILT_SEC = {tf: int(pd.Timedelta(rule).total_seconds()) for tf, rule in BUILT_RULES.items()}
 
 
 class DataWarning(UserWarning):
@@ -247,10 +252,13 @@ def aggregate_m1(m1: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     minute (``m1_first`` / ``m1_last``) in the same clock as the index.
     """
     tf = timeframe.upper()
-    if tf not in M1_RULES:
-        raise ValueError(f"cannot build {tf!r} from M1; use one of {list(M1_RULES)}")
+    rule = M1_RULES.get(tf) or BUILT_RULES.get(tf)
+    if rule is None:
+        raise ValueError(f"cannot build {tf!r} from M1; use one of {list(M1_RULES) + list(BUILT_RULES)}")
     cols = [c for c in _AGG if c in m1.columns]
-    out = (m1[cols].resample(M1_RULES[tf], label="left", closed="left")
+    # origin="start_day": bins counted from the first M1 day's midnight; every rule divides a day, so that is the same
+    # grid as server midnight on every day.
+    out = (m1[cols].resample(rule, label="left", closed="left", origin="start_day")
            .agg({c: _AGG[c] for c in cols}).dropna(subset=["Open"]))
     out.index.name = m1.index.name
     out.attrs = {"m1_first": m1.index[0], "m1_last": m1.index[-1]}
@@ -264,7 +272,7 @@ def bin_end(label, timeframe: str) -> pd.Timestamp:
         return t + pd.Timedelta(days=7)
     if tf == "MN":
         return t + pd.offsets.MonthBegin(1)
-    return t + pd.Timedelta(seconds=PERIOD_SEC[tf])
+    return t + pd.Timedelta(seconds=PERIOD_SEC.get(tf) or BUILT_SEC[tf])
 
 
 def complete_until(symbol: str, m1_last, root: str | Path | None = None) -> pd.Timestamp:

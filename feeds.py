@@ -1,0 +1,288 @@
+"""Bars, data notes and costs for the ChartLab Workstation, served on demand (``python run.py serve``).
+
+One feed today, ``PriceDataFeed``: FTMO bars and costs from priceData ONLY (owner rule 2026-09-26), the verified-clean
+years only unless ``pre_clean`` is asked for (the price-verified FX years, labelled, context only). A better data feed
+later implements the same methods (``symbols``, ``bars``, ``bins``, ``notes``, ``costs``) and the server stays as it is.
+
+Every time in and out is true UTC, epoch SECONDS (ints). The display zone (MYT / UTC) is the page's business.
+
+Timeframes: priceData's native nine (M1 M5 M15 M30 H1 H4 D1 W1 MN) plus MT5's others that it does not store (M2 M3 M4
+M6 M10 M12 M20 H2 H3 H6 H8 H12), built from priceData M1 on the FTMO SERVER clock by ``pricedata.aggregate_m1`` - the
+same code that builds and checks every page from M1. Each built timeframe divides a day, so its bins sit on server
+midnight and never depend on where the loaded history starts.
+"""
+from __future__ import annotations
+
+import math
+import threading
+from collections import OrderedDict
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import pricedata, sources
+
+NATIVE = tuple(pricedata.TIMEFRAMES)
+BUILT = tuple(pricedata.BUILT_RULES)
+ORDER = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
+         "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN")
+GROUPS = (("Minutes", ORDER[:11]), ("Hours", ORDER[11:18]), ("Days", ("D1",)), ("Weeks", ("W1",)),
+          ("Months", ("MN",)))
+SECONDS = {**pricedata.PERIOD_SEC, **pricedata.BUILT_SEC, "W1": 7 * 86400, "MN": 31 * 86400}
+MAX_LIMIT = 100_000                # bars per request (a chart pages in up to this many at once when zoomed out)
+MAX_RANGE_M1 = 60 * 24 * 40        # M1 bars per replay request (40 days)
+CACHE_BYTES = 1_500_000_000        # frames kept in memory (an M1 frame of 1.8 M bars is ~90 MB)
+
+
+def _sec(ts) -> int:
+    """A UTC instant -> epoch seconds. Never ``pd.Timestamp(int)``: that reads NANOSECONDS."""
+    return int(pd.Timestamp(ts).value // 1_000_000_000)
+
+
+def _ts(sec) -> pd.Timestamp:
+    return pd.Timestamp(int(sec), unit="s")
+
+
+class FeedError(ValueError):
+    """A request the feed refuses (unknown symbol / timeframe, bad window): the message says why."""
+
+
+class _Frame:
+    __slots__ = ("t", "o", "h", "l", "c", "v", "pre_clean_until", "nbytes", "stamp", "notes")
+
+    def __init__(self, df: pd.DataFrame, stamp):
+        self.t = (df.index.asi8 // 1_000_000_000).astype(np.int64)
+        self.o, self.h, self.l, self.c = (df[k].to_numpy(np.float64) for k in ("Open", "High", "Low", "Close"))
+        self.v = df["Volume"].to_numpy(np.float64) if "Volume" in df.columns else np.zeros(len(df))
+        until = df.attrs.get("pre_clean_until")
+        self.pre_clean_until = _sec(until) if until is not None else None
+        self.nbytes = sum(a.nbytes for a in (self.t, self.o, self.h, self.l, self.c, self.v))
+        self.stamp = stamp
+        self.notes = None
+
+
+class PriceDataFeed:
+    """priceData bars on demand, cached in memory and re-read when priceData's files change."""
+
+    name = "priceData (FTMO, BID)"
+
+    def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES):
+        self.root = Path(root) if root else pricedata.DEFAULT_ROOT
+        self.cache_bytes = cache_bytes
+        self._frames: OrderedDict = OrderedDict()
+        self._m1_server: tuple | None = None          # (key, stamp, server-clock M1 frame), for building
+        self._lock = threading.RLock()
+        self._symbols = None
+
+    # ---------------------------------------------------------------- catalogue
+    def _path(self, symbol: str, tf: str) -> Path:
+        return pricedata.parquet_path(symbol, tf, self.root)
+
+    def symbols(self) -> list:
+        """Every symbol priceData lists, with its digits, pip, clean dates and timeframes."""
+        if self._symbols is not None:
+            return self._symbols
+        out = []
+        for sym in (pricedata.manifest(self.root).get("symbols") or {}):
+            try:
+                cm = pricedata.cost_model(sym, self.root)
+            except ValueError:
+                cm = {}
+            point = cm.get("point")
+            digits = int(round(-math.log10(point))) if point else None
+            native = [tf for tf in NATIVE if self._path(sym, tf).exists()]
+            built = list(BUILT) if "M1" in native else []
+            cf, pcf = pricedata.clean_from(sym, self.root), pricedata.pre_clean_from(sym, self.root)
+            out.append({"symbol": sym, "digits": digits, "pip": cm.get("pip"), "point": point,
+                        "clean_from": _sec(pricedata.server_to_utc(cf)) if cf is not None else None,
+                        "pre_clean_from": _sec(pricedata.server_to_utc(pcf)) if pcf is not None else None,
+                        "timeframes": [tf for tf in ORDER if tf in native or tf in built],
+                        "built": built})
+        self._symbols = out
+        return out
+
+    def symbol_info(self, symbol: str) -> dict:
+        sym = str(symbol or "").upper()
+        for s in self.symbols():
+            if s["symbol"] == sym:
+                return s
+        raise FeedError(f"unknown symbol {symbol!r}; priceData has {', '.join(s['symbol'] for s in self.symbols())}")
+
+    def _check(self, symbol: str, tf: str) -> tuple:
+        info = self.symbol_info(symbol)
+        tf = str(tf or "").upper()
+        if tf not in info["timeframes"]:
+            raise FeedError(f"{info['symbol']} has no timeframe {tf!r}; it has {', '.join(info['timeframes'])}")
+        return info["symbol"], tf
+
+    # ---------------------------------------------------------------- frames
+    def _stamp(self, symbol: str, tf: str):
+        """What the cached frame was built from: the source file(s) and their modification times."""
+        src = "M1" if tf in BUILT else tf
+        paths = [self._path(symbol, src)]
+        if tf in BUILT:            # complete_until reads the native files' last bars too
+            paths += [self._path(symbol, t) for t in NATIVE[1:]]
+        return tuple((str(p), p.stat().st_mtime_ns) for p in paths if p.exists())
+
+    def frame(self, symbol: str, tf: str, pre_clean: bool = False) -> _Frame:
+        symbol, tf = self._check(symbol, tf)
+        key = (symbol, tf, bool(pre_clean))
+        with self._lock:
+            stamp = self._stamp(symbol, tf)
+            fr = self._frames.get(key)
+            if fr is not None and fr.stamp == stamp:
+                self._frames.move_to_end(key)
+                return fr
+            df = self._load(symbol, tf, bool(pre_clean))
+            fr = _Frame(df, stamp)
+            self._frames[key] = fr
+            self._frames.move_to_end(key)
+            total = sum(f.nbytes for f in self._frames.values())
+            while total > self.cache_bytes and len(self._frames) > 1:
+                _, old = self._frames.popitem(last=False)
+                total -= old.nbytes
+            return fr
+
+    def _load(self, symbol: str, tf: str, pre_clean: bool) -> pd.DataFrame:
+        if tf in NATIVE:
+            return pricedata.load_frame(symbol, tf, root=self.root, clock="utc", pre_clean=pre_clean)
+        m1 = self._m1_server_frame(symbol, pre_clean)
+        until = pricedata.complete_until(symbol, m1.index[-1], self.root)
+        df = pricedata._m1_build(m1, tf, None, None, "utc", until=until)
+        loaded = m1.attrs.get("pre_clean_rows")
+        return pricedata._tag_pre_clean(df, symbol, "utc", loaded, self.root)
+
+    def _m1_server_frame(self, symbol: str, pre_clean: bool) -> pd.DataFrame:
+        key = (symbol, pre_clean)
+        stamp = self._stamp(symbol, "M1")
+        if self._m1_server and self._m1_server[0] == key and self._m1_server[1] == stamp:
+            return self._m1_server[2]
+        m1 = pricedata.load_frame(symbol, "M1", root=self.root, clock="server", pre_clean=pre_clean)
+        self._m1_server = (key, stamp, m1)
+        return m1
+
+    # ---------------------------------------------------------------- requests
+    @staticmethod
+    def _pack(fr: _Frame, a: int, b: int) -> dict:
+        return {"t": fr.t[a:b].tolist(), "o": fr.o[a:b].tolist(), "h": fr.h[a:b].tolist(),
+                "l": fr.l[a:b].tolist(), "c": fr.c[a:b].tolist(), "v": fr.v[a:b].tolist()}
+
+    def bars(self, symbol: str, tf: str, *, before=None, after=None, limit: int = 3000,
+             pre_clean: bool = False) -> dict:
+        """``limit`` bars: those opening before ``before`` (UTC seconds; default: the latest bars), or with ``after``
+        the first ones opening at or after it.
+
+        ``more`` = older bars exist, ``newer`` = later bars exist; ``first`` / ``last`` are the frame's own ends.
+        """
+        symbol, tf = self._check(symbol, tf)
+        limit = int(limit)
+        if not 1 <= limit <= MAX_LIMIT:
+            raise FeedError(f"limit must be 1..{MAX_LIMIT}, got {limit}")
+        if before is not None and after is not None:
+            raise FeedError("give 'before' or 'after', not both")
+        fr = self.frame(symbol, tf, pre_clean)
+        if after is not None:
+            a = int(np.searchsorted(fr.t, int(after), side="left"))
+            b = min(len(fr.t), a + limit)
+        else:
+            b = len(fr.t) if before is None else int(np.searchsorted(fr.t, int(before), side="left"))
+            a = max(0, b - limit)
+        out = {"symbol": symbol, "tf": tf, "more": a > 0, "newer": b < len(fr.t), "count": int(b - a),
+               "total": int(len(fr.t)), "start": int(a),
+               "first": int(fr.t[0]) if len(fr.t) else None, "last": int(fr.t[-1]) if len(fr.t) else None,
+               "pre_clean_until": fr.pre_clean_until, "built": tf in BUILT}
+        out.update(self._pack(fr, a, b))
+        return out
+
+    def range(self, symbol: str, tf: str, start, end, *, pre_clean: bool = False, max_bars: int = MAX_LIMIT) -> dict:
+        """Bars opening in [start, end) (UTC seconds)."""
+        symbol, tf = self._check(symbol, tf)
+        fr = self.frame(symbol, tf, pre_clean)
+        a = int(np.searchsorted(fr.t, int(start), side="left"))
+        b = int(np.searchsorted(fr.t, int(end), side="left"))
+        if b - a > max_bars:
+            raise FeedError(f"{symbol} {tf}: {b - a:,} bars in that window; at most {max_bars:,} per request")
+        out = {"symbol": symbol, "tf": tf, "count": b - a, "pre_clean_until": fr.pre_clean_until}
+        out.update(self._pack(fr, a, b))
+        return out
+
+    def bins(self, symbol: str, tfs, start, end, *, pre_clean: bool = False) -> dict:
+        """For replay: the M1 bars opening in [start, end) and, per timeframe, the UTC open of the bar each falls in.
+
+        The bins are cut on the FTMO server clock as ``pricedata.aggregate_m1`` cuts them, so folding these M1 bars by
+        bin rebuilds every timeframe's bars - the page builds the bar still forming at its replay time this way.
+        """
+        symbol, _ = self._check(symbol, "M1")
+        tfs = [self._check(symbol, tf)[1] for tf in tfs]
+        m1 = self.range(symbol, "M1", start, end, pre_clean=pre_clean, max_bars=MAX_RANGE_M1)
+        utc = pd.DatetimeIndex(pd.to_datetime(np.asarray(m1["t"], dtype=np.int64), unit="s"))
+        server = sources.utc_to_ftmo_server(utc)
+        m1["bins"] = {tf: self._bin_open(server, tf) for tf in tfs}
+        return m1
+
+    @staticmethod
+    def _bin_open(server: pd.DatetimeIndex, tf: str) -> list:
+        """UTC epoch seconds of the ``tf`` bin (server clock) that holds each server-clock M1 open."""
+        if not len(server):
+            return []
+        if tf == "M1":
+            lab = server
+        elif tf == "MN":
+            lab = server.to_period("M").to_timestamp()
+        elif tf == "W1":                       # MT5 W1 opens on Sunday 00:00 server (pandas W-SUN, closed left)
+            day = server.normalize()
+            lab = day - pd.to_timedelta((day.dayofweek + 1) % 7, unit="D")
+        else:
+            lab = server.floor(f"{SECONDS[tf]}s")   # every intraday rule divides a day: server midnight grid
+        utc = sources.ftmo_server_to_utc(pd.DatetimeIndex(lab))
+        return (pd.DatetimeIndex(utc).asi8 // 1_000_000_000).tolist()
+
+    def notes(self, symbol: str, tf: str, *, pre_clean: bool = False, check: bool = True) -> list:
+        """The data notes for one chart: priceData's verdict and ChartLab's own M1 check of the whole frame."""
+        symbol, tf = self._check(symbol, tf)
+        fr = self.frame(symbol, tf, pre_clean)
+        if fr.notes is not None and (fr.notes[0] or not check):
+            return fr.notes[1]
+        notes = []
+        if fr.pre_clean_until is not None and len(fr.t) and fr.t[0] < fr.pre_clean_until:
+            notes.append({"level": "warn", "text": pricedata.pre_clean_text(symbol, _ts(fr.pre_clean_until))})
+        if tf in BUILT:
+            notes.append({"level": "info", "text": f"{symbol} {tf}: built from priceData M1 on the FTMO server clock "
+                                                   "(MT5's grid), then converted to UTC"})
+        elif tf == "M1":
+            notes.append({"level": "info", "text": f"{symbol} M1: priceData's verified-clean M1, the reference every "
+                                                   "other timeframe is checked against"})
+        else:
+            status = pricedata.verification_status(symbol, [tf], self.root)
+            check_lines, checked = [], []
+            if check:                          # ChartLab's own check: the whole native frame against M1
+                df = pricedata.load_frame(symbol, tf, root=self.root, clock="utc", pre_clean=pre_clean)
+                res = pricedata.check_vs_m1(symbol, {tf: df}, root=self.root, pre_clean=pre_clean)
+                check_lines = pricedata.describe_check(symbol, pricedata.covered_by_pricedata(res, status))
+                checked = [t for t, r in res.items() if r["status"] != "unverified"]
+            # page_notes adds priceData's own verdict (describe_verification) in front of the check's lines
+            notes += pricedata.page_notes(symbol, [tf], status=status, check_lines=check_lines, checked=checked)
+        fr.notes = (check, notes)
+        return notes
+
+    def costs(self, symbol: str, price=None) -> dict:
+        """priceData's cost model for ``symbol`` and its all-in round-trip cost in pips at ``price``."""
+        sym = self.symbol_info(symbol)["symbol"]
+        pkg = pricedata.package(self.root)
+        cm = pricedata.cost_model(sym, self.root)
+        px = float(price) if price not in (None, "") else None
+        if px is not None and not (math.isfinite(px) and px > 0):
+            raise FeedError(f"price must be a positive number, got {price!r}")
+        # Commission in pips is a straight line in the price for every symbol kind (constant for USD-quoted FX and
+        # crosses, proportional for metals / BTC and USD-based pairs), so two points give it exactly: [a, b].
+        ref = float(cm.get("ref_price") or 1.0)
+        c1, c2 = pkg.commission_pips(sym, ref), pkg.commission_pips(sym, 2 * ref)
+        slope = (c2 - c1) / ref
+        return {"symbol": sym, "price": px if px is not None else cm.get("ref_price"),
+                "commission_line": [c1 - slope * ref, slope],
+                "pip": cm.get("pip"), "point": cm.get("point"), "spread_pip": cm.get("spread_pip"),
+                "commission_pip": pkg.commission_pips(sym, px),
+                "slippage_pip_per_fill": cm.get("slippage_pip_per_fill", 0.0),
+                "all_in_pips": {str(k): pkg.all_in_pips(sym, px, k) for k in (0, 1, 2)},
+                "source": "priceData COST_MODELS (docs/COSTS.md)"}

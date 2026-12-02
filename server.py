@@ -1,0 +1,491 @@
+"""ChartLab Workstation server: ``python run.py serve`` -> http://127.0.0.1:8765/
+
+A small local web server (standard library only) for the workstation page (``assets/workstation/``). It serves bars
+from a feed (``feeds.PriceDataFeed``: priceData only), the owner's drawings, layouts and setup files from a workspace
+folder, and turns a chart into a frozen static ChartLab page (``/api/export``, the same generator as every other page).
+
+Safety: it listens on 127.0.0.1 only, answers only requests whose Host is that address (no DNS rebinding), takes no
+file path from the browser (symbols and timeframes are checked against priceData's catalogue, file names against a
+strict pattern) and writes only inside the workspace folder.
+
+API (every time is UTC epoch seconds)::
+
+    GET  /api/info                                   feed, workspace, version
+    GET  /api/symbols                                symbols with digits, pip, clean dates, timeframes
+    GET  /api/bars?symbol&tf[&before | &after][&limit][&pre_clean=1]
+    GET  /api/range?symbol&tf&from&to[&pre_clean=1]
+    GET  /api/bins?symbol&tfs=M15,H1,H4&from&to      M1 bars + each one's bin per timeframe (replay)
+    GET  /api/notes?symbol&tf[&check=0]              data notes (priceData's verdict + ChartLab's M1 check)
+    GET  /api/costs?symbol[&price]                   priceData costs, all-in pips for 0 / 1 / 2 market fills
+    GET  /api/drawings/{SYMBOL}     PUT same         the drawings saved for a symbol (JSON, times in UTC) and their
+                                                     revision; a PUT with a stale `base` revision gets 409 + theirs
+    GET  /api/layout                PUT same         the saved workstation layout
+    GET  /api/setups                                 setup files in workspace/setups
+    GET  /api/setups/{name}                          one file, rows normalised to UTC (setups.setups_from_rows)
+    POST /api/setups/parse                           {clock, symbol, timeframe, rows} -> the same, for pasted rows
+    POST /api/export                                 {symbol, timeframes, from, to, zones, trades, title} -> static page
+    GET  /exports/{name}.html                        an exported page
+    GET  /api/alerts                POST same        alerts + the engine's status / make one (alerts.py)
+    PUT  /api/alerts/{id}           DELETE same      pause / resume / edit / remove one
+    GET  /api/alerts/events?since=N                  fired alerts after sequence N (the page polls it)
+    GET  /api/alerts/config         PUT same         channels (Telegram, e-mail, webhook); secrets never sent back
+    POST /api/alerts/test           {channel}        send a test message
+    POST /api/alerts/chats                           Telegram chats that messaged the bot (to find the chat id)
+    POST /api/alerts/check                           check now (the engine also checks every interval_s)
+    GET  /api/practice              PUT /api/practice/{name}   practice-trade journals from replay
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import re
+import threading
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+import pandas as pd
+
+from . import __version__, alerts, chart, feeds, pricedata, setups, sources
+
+ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / "assets" / "workstation"
+DEFAULT_WORKSPACE = ROOT / "workspace"
+DEFAULT_PORT = 8765
+MAX_BODY = 8 * 1024 * 1024
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                ".cjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+                ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+                ".json": "application/json; charset=utf-8"}
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _int(q: dict, key: str, default=None, required: bool = False):
+    v = (q.get(key) or [None])[0]
+    if v in (None, ""):
+        if required:
+            raise HttpError(400, f"missing {key!r}")
+        return default
+    try:
+        return int(float(v))
+    except ValueError:
+        raise HttpError(400, f"{key!r} must be a number (UTC epoch seconds), got {v!r}") from None
+
+
+def _str(q: dict, key: str, default=None, required: bool = False):
+    v = (q.get(key) or [None])[0]
+    if v in (None, ""):
+        if required:
+            raise HttpError(400, f"missing {key!r}")
+        return default
+    return v
+
+
+def _flag(q: dict, key: str, default: bool = False) -> bool:
+    v = _str(q, key)
+    return default if v is None else v.lower() in ("1", "true", "yes", "on")
+
+
+class Workspace:
+    """The owner's files: drawings per symbol, the layout, setup files, exported pages."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        for sub in ("drawings", "setups", "exports", "alerts", "practice"):
+            (self.path / sub).mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    def file(self, sub: str, name: str, ext: str) -> Path:
+        if not NAME.match(name or ""):
+            raise HttpError(400, f"bad name {name!r}: letters, digits, '.', '_' and '-' only")
+        p = (self.path / sub / f"{name}{ext}").resolve()
+        if p.parent != (self.path / sub).resolve():
+            raise HttpError(400, "bad name")
+        return p
+
+    def read_json(self, p: Path, default):
+        if not p.exists():
+            return default
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def write_json(self, p: Path, data) -> None:
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        with self._lock:
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            tmp.replace(p)
+
+    @staticmethod
+    def rev(p: Path) -> str:
+        """A file's revision: a hash of its bytes ("0" when it does not exist), so an edit from anywhere (another
+        window, another browser, a Python script) changes it."""
+        return hashlib.sha256(p.read_bytes()).hexdigest()[:16] if p.exists() else "0"
+
+    def drawings(self, sym: str) -> tuple:
+        p = self.file("drawings", sym, ".json")
+        with self._lock:
+            return self.read_json(p, []), self.rev(p)
+
+    def put_drawings(self, sym: str, drawings: list, base: str | None) -> tuple:
+        """Save unless the file changed since revision `base` (compare and write under one lock): (ok, rev, theirs)."""
+        p = self.file("drawings", sym, ".json")
+        with self._lock:
+            cur = self.rev(p)
+            if base is not None and base != cur:
+                return False, cur, self.read_json(p, [])
+            self.write_json(p, drawings)
+            return True, self.rev(p), None
+
+
+def _setup_json(s: setups.Setup) -> dict:
+    return {"id": s.id, "symbol": s.symbol, "tf": s.tf, "dir": s.dir, "label": s.label,
+            "trigger_time": s.trigger_time, "entry_time": s.entry_time, "entry_price": s.entry_price,
+            "stop": s.stop, "target": s.target, "rr": s.rr(), "zones": s.zone if isinstance(s.zone, list) else
+            ([s.zone] if s.zone else []), "exit_time": s.exit_time, "exit_price": s.exit_price, "net": s.net,
+            "net_unit": s.net_unit, "reason": s.reason, "lots": s.lots}
+
+
+def parse_setups(doc, *, clock=None, symbol=None, timeframe=None, name="setups") -> dict:
+    """A setups document -> rows normalised to UTC by ``setups.setups_from_rows`` (one implementation of the rules).
+
+    ``doc`` is ``{"clock", "symbol", "timeframe", "label", "rows": [...]}`` or a bare list of rows (then ``clock`` must
+    be given). The clock is REQUIRED: a guessed clock puts every setup 2-3 hours off.
+    """
+    if isinstance(doc, list):
+        doc = {"rows": doc}
+    if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
+        raise HttpError(400, "a setups document is {clock, symbol, timeframe, rows: [...]} or a list of rows")
+    clk = doc.get("clock") or clock
+    sym = str(doc.get("symbol") or symbol or "").upper()
+    tf = str(doc.get("timeframe") or timeframe or "M15").upper()
+    try:
+        found = setups.setups_from_rows(doc["rows"], tf, clock=clk, symbol=sym, kind=str(doc.get("kind") or "setup"))
+    except (ValueError, sources.ClockError, TypeError) as exc:
+        raise HttpError(400, str(exc)) from None
+    return {"name": name, "label": doc.get("label") or name, "clock": clk, "timeframe": tf,
+            "count": len(found), "setups": [_setup_json(s) for s in found]}
+
+
+def export_page(feed: feeds.PriceDataFeed, ws: Workspace, req: dict) -> dict:
+    """A frozen static ChartLab page of a chart: ``pricedata.build_spec`` + ``chart.render`` (inline library)."""
+    sym = feed.symbol_info(req.get("symbol"))["symbol"]
+    tfs = [str(t).upper() for t in (req.get("timeframes") or [])]
+    native = [t for t in tfs if t in feeds.NATIVE]
+    if not native:
+        raise HttpError(400, f"a static page carries priceData's native timeframes ({', '.join(feeds.NATIVE)}); "
+                             f"got {tfs or 'none'}")
+    try:
+        lo, hi = int(req["from"]), int(req["to"])
+    except (KeyError, TypeError, ValueError):
+        raise HttpError(400, "export needs 'from' and 'to' (UTC epoch seconds)") from None
+    if hi <= lo:
+        raise HttpError(400, "'to' must be after 'from'")
+    # The page window: the view, widened to at least 300 bars of the finest timeframe so its context is there too.
+    native.sort(key=lambda t: feeds.SECONDS.get(t, 0))
+    step = feeds.SECONDS.get(native[0], 3600)
+    start = min(lo, hi - 300 * step)
+    pre = bool(req.get("pre_clean"))
+    # A timeframe with fewer than 2 bars in that window (MN on a two-week view) is left out, not an error.
+    fit = []
+    for tf in native:
+        t = feed.frame(sym, tf, pre).t
+        if int(np.searchsorted(t, hi + 50 * step)) - int(np.searchsorted(t, start)) >= 2:
+            fit.append(tf)
+    if not fit:
+        raise HttpError(400, f"no timeframe of {', '.join(native)} has bars in that window")
+    native = fit
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(req.get("name") or f"{sym}_{native[0]}_{lo}"))[:80].strip("._-")
+    out = ws.file("exports", name or f"{sym}_{lo}", ".html")
+    spec = pricedata.build_spec(
+        sym, native, default_tf=(str(req.get("default_tf") or native[0]).upper()
+                                 if str(req.get("default_tf") or native[0]).upper() in native else native[0]),
+        start=pd.Timestamp(start, unit="s"), end=pd.Timestamp(hi + 50 * step, unit="s"),
+        clock="utc", zones=req.get("zones") or None, trades=req.get("trades") or None,
+        view={"from": lo, "to": hi}, title=req.get("title") or f"{sym} {native[0]}", tz=req.get("tz") or "MYT",
+        root=feed.root, pre_clean=pre)
+    chart.render(spec, out, title=req.get("title") or f"{sym} {native[0]}", inline_lib=True)
+    return {"name": out.stem, "url": f"/exports/{out.name}", "path": str(out),
+            "skipped": [t for t in tfs if t not in native]}
+
+
+def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
+                 engine: alerts.AlertEngine):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = f"ChartLab/{__version__}"
+
+        def log_message(self, fmt, *args):          # quiet: errors are logged in _fail
+            pass
+
+        # ------------------------------------------------------------ plumbing
+        def _host_ok(self) -> bool:
+            host = (self.headers.get("Host") or "").lower()
+            return host in {f"127.0.0.1:{port_ref[0]}", f"localhost:{port_ref[0]}"}
+
+        def _origin_ok(self) -> bool:
+            origin = self.headers.get("Origin")
+            return origin is None or origin in {f"http://127.0.0.1:{port_ref[0]}", f"http://localhost:{port_ref[0]}"}
+
+        def _send(self, status: int, body: bytes, ctype: str, cache: bool = False):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=3600" if cache else "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            try:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                self.close_connection = True            # the page went away (a reload, a closed tab): nothing to tell
+
+        def _json(self, data, status: int = 200):
+            self._send(status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+
+        def _fail(self, exc: Exception):
+            if isinstance(exc, HttpError):
+                return self._json({"error": str(exc)}, exc.status)
+            if isinstance(exc, alerts.SendError):
+                return self._json({"error": str(exc)}, 502)
+            if isinstance(exc, (feeds.FeedError, sources.ClockError, FileNotFoundError, ValueError)):
+                return self._json({"error": str(exc)}, 400)
+            traceback.print_exc()
+            return self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise HttpError(413, f"body over {MAX_BODY // 1024 // 1024} MB")
+            raw = self.rfile.read(n) if n else b""
+            try:
+                return json.loads(raw.decode("utf-8") or "null")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise HttpError(400, f"body is not JSON: {exc}") from None
+
+        def _static(self, rel: str):
+            p = (STATIC / rel).resolve()
+            if STATIC.resolve() not in p.parents or not p.is_file() or p.suffix not in STATIC_TYPES:
+                raise HttpError(404, "not found")
+            self._send(200, p.read_bytes(), STATIC_TYPES[p.suffix], cache=p.suffix not in (".html",))
+
+        # ------------------------------------------------------------ routes
+        def do_GET(self):
+            try:
+                if not self._host_ok():
+                    raise HttpError(403, "this server answers 127.0.0.1 / localhost only")
+                url = urlsplit(self.path)
+                path, q = url.path, parse_qs(url.query)
+                if path == "/favicon.ico":                # exported static pages ask for it
+                    return self._send(204, b"", "image/x-icon", cache=True)
+                if path in ("/", "/index.html"):
+                    return self._static("index.html")
+                if path.startswith("/ws/"):
+                    return self._static(path[4:])
+                if path.startswith("/exports/") and path.endswith(".html"):
+                    p = ws.file("exports", path[len("/exports/"):-5], ".html")
+                    if not p.exists():
+                        raise HttpError(404, "no such export")
+                    return self._send(200, p.read_bytes(), STATIC_TYPES[".html"])
+                if path == "/api/info":
+                    return self._json({"version": __version__, "feed": feed.name, "root": str(feed.root),
+                                       "workspace": str(ws.path), "groups": feeds.GROUPS})
+                if path == "/api/symbols":
+                    return self._json({"symbols": feed.symbols()})
+                if path == "/api/bars":
+                    return self._json(feed.bars(_str(q, "symbol", required=True), _str(q, "tf", required=True),
+                                                before=_int(q, "before"), after=_int(q, "after"),
+                                                limit=_int(q, "limit", 3000),
+                                                pre_clean=_flag(q, "pre_clean")))
+                if path == "/api/range":
+                    return self._json(feed.range(_str(q, "symbol", required=True), _str(q, "tf", required=True),
+                                                 _int(q, "from", required=True), _int(q, "to", required=True),
+                                                 pre_clean=_flag(q, "pre_clean")))
+                if path == "/api/bins":
+                    tfs = [t for t in (_str(q, "tfs", "") or "").split(",") if t]
+                    return self._json(feed.bins(_str(q, "symbol", required=True), tfs,
+                                                _int(q, "from", required=True), _int(q, "to", required=True),
+                                                pre_clean=_flag(q, "pre_clean")))
+                if path == "/api/notes":
+                    return self._json({"notes": feed.notes(_str(q, "symbol", required=True),
+                                                           _str(q, "tf", required=True),
+                                                           pre_clean=_flag(q, "pre_clean"),
+                                                           check=_flag(q, "check", True))})
+                if path == "/api/costs":
+                    return self._json(feed.costs(_str(q, "symbol", required=True), _str(q, "price")))
+                if path.startswith("/api/drawings/"):
+                    sym = feed.symbol_info(path.rsplit("/", 1)[1])["symbol"]
+                    drawings, rev = ws.drawings(sym)
+                    return self._json({"symbol": sym, "drawings": drawings, "rev": rev})
+                if path == "/api/alerts":
+                    with store.lock:
+                        return self._json({"alerts": json.loads(json.dumps(store.alerts)), "engine": engine.status(),
+                                           "seq": store.seq})
+                if path == "/api/alerts/events":
+                    return self._json({"events": store.events_since(_int(q, "since", 0)), "seq": store.seq})
+                if path == "/api/alerts/config":
+                    return self._json(store.config())
+                if path == "/api/practice":
+                    files = sorted((p.stem for p in (ws.path / "practice").glob("*.json") if NAME.match(p.stem)),
+                                   reverse=True)
+                    return self._json({"files": files, "folder": str(ws.path / "practice")})
+                if path.startswith("/api/practice/"):
+                    p = ws.file("practice", path.rsplit("/", 1)[1], ".json")
+                    if not p.exists():
+                        raise HttpError(404, "no such practice journal")
+                    return self._json(ws.read_json(p, {}))
+                if path == "/api/layout":
+                    return self._json({"layout": ws.read_json(ws.path / "layout.json", None)})
+                if path == "/api/setups":
+                    files = sorted(p.stem for p in (ws.path / "setups").glob("*.json") if NAME.match(p.stem))
+                    return self._json({"files": files, "folder": str(ws.path / "setups")})
+                if path.startswith("/api/setups/"):
+                    name = path.rsplit("/", 1)[1]
+                    p = ws.file("setups", name, ".json")
+                    if not p.exists():
+                        raise HttpError(404, f"no setups file {name!r} in {ws.path / 'setups'}")
+                    try:
+                        doc = json.loads(p.read_text(encoding="utf-8"))
+                    except json.JSONDecodeError as exc:
+                        raise HttpError(400, f"{p.name} is not JSON: {exc}") from None
+                    return self._json(parse_setups(doc, clock=_str(q, "clock"), name=name))
+                raise HttpError(404, "not found")
+            except Exception as exc:                     # noqa: BLE001 - every error goes back as JSON
+                return self._fail(exc)
+
+        do_HEAD = do_GET
+
+        def do_PUT(self):
+            try:
+                if not (self._host_ok() and self._origin_ok()):
+                    raise HttpError(403, "cross-origin writes are refused")
+                path = urlsplit(self.path).path
+                body = self._body()
+                if path.startswith("/api/drawings/"):
+                    sym = feed.symbol_info(path.rsplit("/", 1)[1])["symbol"]
+                    drawings = body.get("drawings") if isinstance(body, dict) else body
+                    if not isinstance(drawings, list):
+                        raise HttpError(400, "drawings must be a list")
+                    base = body.get("base") if isinstance(body, dict) else None
+                    ok, rev, theirs = ws.put_drawings(sym, drawings, None if base is None else str(base))
+                    if not ok:
+                        return self._json({"error": f"the {sym} drawings changed elsewhere since this page loaded "
+                                                    "them", "conflict": True, "symbol": sym, "rev": rev,
+                                           "drawings": theirs}, 409)
+                    store.sync_drawings(sym, drawings)
+                    return self._json({"ok": True, "symbol": sym, "count": len(drawings), "rev": rev})
+                if path == "/api/alerts/config":
+                    return self._json(store.set_config(body))
+                if path.startswith("/api/alerts/"):
+                    return self._json({"alert": store.update(path.rsplit("/", 1)[1], body or {})})
+                if path.startswith("/api/practice/"):
+                    if not isinstance(body, dict):
+                        raise HttpError(400, "a practice journal is a JSON object")
+                    p = ws.file("practice", path.rsplit("/", 1)[1], ".json")
+                    ws.write_json(p, body)
+                    return self._json({"ok": True, "path": str(p)})
+                if path == "/api/layout":
+                    if not isinstance(body, dict):
+                        raise HttpError(400, "a layout is a JSON object")
+                    ws.write_json(ws.path / "layout.json", body)
+                    return self._json({"ok": True})
+                raise HttpError(404, "not found")
+            except Exception as exc:                     # noqa: BLE001
+                return self._fail(exc)
+
+        def do_POST(self):
+            try:
+                if not (self._host_ok() and self._origin_ok()):
+                    raise HttpError(403, "cross-origin writes are refused")
+                path = urlsplit(self.path).path
+                body = self._body()
+                if path == "/api/setups/parse":
+                    if not isinstance(body, dict):
+                        raise HttpError(400, "send {clock, symbol, timeframe, rows}")
+                    return self._json(parse_setups(body, name=str(body.get("name") or "pasted")))
+                if path == "/api/export":
+                    if not isinstance(body, dict):
+                        raise HttpError(400, "send {symbol, timeframes, from, to, zones, trades}")
+                    return self._json(export_page(feed, ws, body))
+                if path == "/api/alerts":
+                    a = store.create(body, symbol_info=feed.symbol_info,
+                                     drawings_of=lambda sym: ws.drawings(sym)[0])
+                    return self._json({"alert": a})
+                if path == "/api/alerts/check":
+                    return self._json({"fired": engine.check(), "engine": engine.status()})
+                if path == "/api/alerts/test":
+                    ch = (body or {}).get("channel")
+                    if ch not in ("telegram", "email", "webhook"):
+                        raise HttpError(400, "channel must be telegram, email or webhook")
+                    cfg = store.config(raw=True)
+                    text = ("ChartLab test message: alerts can reach you here. "
+                            f"({alerts.fmt_time(alerts._now(), cfg.get('tz') or 'MYT')})")
+                    return self._json({"ok": True, "result": alerts.send(ch, cfg[ch], "ChartLab test message", text,
+                                                                         {"test": True})})
+                if path == "/api/alerts/chats":
+                    return self._json({"chats": alerts.telegram_chats(store.config(raw=True)["telegram"])})
+                raise HttpError(404, "not found")
+            except Exception as exc:                     # noqa: BLE001
+                return self._fail(exc)
+
+        def do_DELETE(self):
+            try:
+                if not (self._host_ok() and self._origin_ok()):
+                    raise HttpError(403, "cross-origin writes are refused")
+                path = urlsplit(self.path).path
+                if path.startswith("/api/alerts/"):
+                    store.delete(path.rsplit("/", 1)[1])
+                    return self._json({"ok": True})
+                raise HttpError(404, "not found")
+            except Exception as exc:                     # noqa: BLE001
+                return self._fail(exc)
+
+    return Handler
+
+
+def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=None,
+                alert_engine: bool = True, alert_interval: float | None = None) -> ThreadingHTTPServer:
+    """The server, bound to 127.0.0.1 (``port=0`` picks a free port: ``server.server_address[1]``).
+
+    ``alert_engine=False`` keeps the alert thread off (tests drive ``srv.alert_engine.check()`` themselves)."""
+    feed = feed or feeds.PriceDataFeed(root)
+    ws = Workspace(Path(workspace) if workspace else DEFAULT_WORKSPACE)
+    store = alerts.AlertStore(ws.path / "alerts")
+    engine = alerts.AlertEngine(feed, store, interval=alert_interval)
+    port_ref = [port]
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine))
+    port_ref[0] = srv.server_address[1]
+    srv.daemon_threads = True
+    srv.feed, srv.workspace, srv.alert_store, srv.alert_engine = feed, ws, store, engine
+    if alert_engine:
+        engine.start()
+    return srv
+
+
+def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: bool = False) -> None:
+    srv = make_server(port, root=root, workspace=workspace)
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    active = sum(1 for a in srv.alert_store.alerts if a.get("status") == "active")
+    print(f"ChartLab Workstation {__version__}: {url}  (data: {srv.feed.name} at {srv.feed.root}; "
+          f"workspace: {srv.workspace.path}; {active} active alert(s), checked as priceData gets new bars). "
+          "Ctrl+C stops it.", flush=True)
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.alert_engine.stop()
+        srv.server_close()
+
+
+mimetypes.add_type("text/javascript", ".cjs")
