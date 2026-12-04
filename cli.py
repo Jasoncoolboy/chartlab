@@ -422,7 +422,8 @@ def cmd_rows(args):
 
 def cmd_serve(args):
     from . import server
-    server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open, live=args.live)
+    server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open, live=args.live,
+                 popup=not args.no_popup)
 
 
 def main(argv=None):
@@ -571,6 +572,8 @@ def main(argv=None):
                    help="live mode: run priceData's live layer on the RUNNING FTMO terminal (never starts one); "
                         "charts follow the forming bar, alerts fire intrabar as price touches. Display and alerts "
                         "only - never a tested or quoted number")
+    p.add_argument("--no-popup", action="store_true",
+                   help="live mode: no popup when the FTMO terminal closes (the page still shows a banner)")
     p.set_defaults(func=cmd_serve)
 
     args = parser.parse_args(argv)

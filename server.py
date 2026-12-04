@@ -37,10 +37,15 @@ API (every time is UTC epoch seconds)::
                                                      tick and the live layer's status ({"live": false} otherwise)
     GET  /api/quotes[?symbols=A,B]                    the watchlist: the last price against the last complete D1 close
                                                      (live: the forming minute's BID against the day before)
+    POST /api/terminal/open                          live mode: start the FTMO terminal on the owner's click (nothing
+                                                     when it runs; ``terminal.py``); /api/live's status has
+                                                     ``terminal_open``
 
 LIVE (``python run.py serve --live``, owner 2026-12-04): the server runs priceData's ``LiveSync`` (the one reader of
 the running FTMO terminal, ``price_data/live.py``), the feed splices its live layer onto every frame, the alert engine
 checks every second and fires intrabar, and the page's charts follow the forming bar. Display and alerts only.
+A terminal that closes while it runs brings a popup (``terminal.TerminalWatch``, Yes = open it again; ``--no-popup``
+turns it off) and a banner with a button on the page; the live layer carries on by itself once the terminal is back.
 """
 from __future__ import annotations
 
@@ -58,7 +63,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, alerts, chart, feeds, pricedata, setups, sources
+from . import __version__, alerts, chart, feeds, pricedata, setups, sources, terminal
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -226,7 +231,7 @@ def export_page(feed: feeds.PriceDataFeed, ws: Workspace, req: dict) -> dict:
 
 
 def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
-                 engine: alerts.AlertEngine):
+                 engine: alerts.AlertEngine, hooks=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"ChartLab/{__version__}"
 
@@ -447,6 +452,12 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                                                                          {"test": True})})
                 if path == "/api/alerts/chats":
                     return self._json({"chats": alerts.telegram_chats(store.config(raw=True)["telegram"])})
+                if path == "/api/terminal/open":
+                    if feed.live is None:
+                        raise HttpError(400, "only in live mode (python run.py serve --live)")
+                    if "application/json" not in (self.headers.get("Content-Type") or ""):
+                        raise HttpError(415, "send JSON")
+                    return self._json(hooks["open_terminal"]())
                 raise HttpError(404, "not found")
             except Exception as exc:                     # noqa: BLE001
                 return self._fail(exc)
@@ -477,17 +488,18 @@ def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=Non
     store = alerts.AlertStore(ws.path / "alerts")
     engine = alerts.AlertEngine(feed, store, interval=alert_interval)
     port_ref = [port]
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine))
+    hooks = {"open_terminal": lambda: terminal.open_terminal(root)}      # tests replace it (never a real start)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks))
     port_ref[0] = srv.server_address[1]
     srv.daemon_threads = True
-    srv.feed, srv.workspace, srv.alert_store, srv.alert_engine = feed, ws, store, engine
+    srv.feed, srv.workspace, srv.alert_store, srv.alert_engine, srv.hooks = feed, ws, store, engine, hooks
     if alert_engine:
         engine.start()
     return srv
 
 
 def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: bool = False,
-          live: bool = False) -> None:
+          live: bool = False, popup: bool = True) -> None:
     sync = None
     if live:                                  # priceData's one reader of the running FTMO terminal (never starts one)
         mod = pricedata.live_module(root)
@@ -504,6 +516,9 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
            "terminal)" if sync is not None else "checked as priceData gets new bars; --live for real time")
     print(f"ChartLab Workstation {__version__}: {url}  (data: {srv.feed.name} at {srv.feed.root}; "
           f"workspace: {srv.workspace.path}; {active} active alert(s), {how}). Ctrl+C stops it.", flush=True)
+    watch = None
+    if sync is not None and popup:            # the popup when the FTMO terminal closes while ChartLab runs
+        watch = terminal.TerminalWatch(sync, opener=lambda: terminal.open_terminal(root)).start()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
@@ -511,6 +526,8 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
     except KeyboardInterrupt:
         pass
     finally:
+        if watch is not None:
+            watch.stop()
         srv.alert_engine.stop()
         srv.server_close()
         if sync is not None:

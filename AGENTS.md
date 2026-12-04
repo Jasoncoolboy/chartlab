@@ -18,9 +18,11 @@ Rules:
 
 Resume:
 ```bash
-python -m unittest discover -s tests          # 260 pass, about 4 minutes
+python -m unittest discover -s tests          # 277 pass, about 7 minutes
 python run.py serve --open                    # the workstation; --live with the FTMO terminal open
 ```
+The owner starts it from the desktop shortcut **ChartLab** (`scripts\ChartLab.ps1`). A test of the launcher uses
+`-Port 8799 -Workspace <scratch>`, never the owner's port and workspace.
 
 Commits: feature branch -> PR -> merge into `main` (github.com/Jasoncoolboy/chartlab). A completed session ends with a
 commit and a push.

@@ -26,6 +26,7 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 #tools button.on{border-color:var(--acc);background:rgba(41,98,255,.18)}
 #tools button .more{position:absolute;right:1px;bottom:0;font-size:7px;color:var(--muted)}
 #tools .gap{height:8px}
+#main{position:relative}
 #grid{flex:1 1 auto;display:grid;gap:2px;background:var(--border);min-width:0;min-height:0}
 .cell{position:relative;background:var(--panel);min-width:0;min-height:0;display:flex;flex-direction:column;outline:1px solid transparent;outline-offset:-1px}
 .cell.active{outline-color:var(--acc)}
@@ -87,6 +88,20 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 #pop .it{padding:5px 14px;cursor:pointer;white-space:nowrap;display:flex;gap:10px;align-items:center}
 #pop .it:hover{background:var(--panel2)}
 #pop .it.on{color:#fff;background:rgba(41,98,255,.25)}
+#pop .it .lb{flex:1 1 auto}
+#pop .it .hint{color:var(--muted);font-size:10px}
+#pop .it .star{color:var(--muted);cursor:pointer;font-size:14px;padding:0 2px}
+#pop .it .star.on{color:#f7c948}
+#pop .it .star:hover{color:#f7c948}
+#termBanner{flex:0 0 auto;background:rgba(245,166,35,.14);border-bottom:1px solid var(--warn);padding:6px 12px;font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#termBanner b{color:var(--warn)}
+#favBar{position:absolute;z-index:30;top:6px;left:48px;display:flex;gap:2px;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 4px;box-shadow:0 2px 10px rgba(0,0,0,.35);user-select:none}
+#favBar .grip{cursor:move;color:var(--muted);padding:0 5px 0 2px;font-size:12px;letter-spacing:-3px}
+#favBar button{min-width:28px;height:26px;border:1px solid transparent;background:transparent;color:var(--text);border-radius:4px;cursor:pointer;font-size:14px;line-height:1}
+#favBar button:hover{background:var(--panel2)}
+#favBar button.on{border-color:var(--acc);background:rgba(41,98,255,.18)}
+#favBar button.x{min-width:18px;color:var(--muted);font-size:13px}
+#stSave{cursor:pointer}
 #pop .hd{padding:6px 14px 2px;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.4px}
 #pop .tfrow{display:flex;flex-wrap:wrap;gap:2px;padding:2px 10px 4px}
 #modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.5);display:flex;align-items:flex-start;justify-content:center;padding-top:8vh}

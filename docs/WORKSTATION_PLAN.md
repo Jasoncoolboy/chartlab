@@ -201,3 +201,41 @@ by arming (README, CHANGELOG 0.7.0).
   (about 2 MB a month a symbol). Closing the terminal now and then lets the refresh verify and hand over (owner question).
 * A touch inside the arming minute can be missed (by design: never a false fire).
 * The page polls once a second (no push).
+
+## 10. Round 4 = v0.8.0: launcher, terminal closed, safe saves, favourites (2026-12-04)
+
+Owner, 2026-12-04:
+* "a shortcut to desktop for warning me if ftmo not open and to open it before run the script which will run the
+  chartlab and then after run successful open a tab in edge";
+* "if ftmo closes mid way while running the chartlab, ... pop up for me to open up and run accordingly without any
+  interruption";
+* "auto save of the drawings", "essential drawings", "favourite feature to only show which drawings i favourited",
+  "haven't saved chart drawings or changes before closing the tab".
+
+Answers: the plan as a whole; favourites = a favourite TOOLS bar; one real close / reopen of the terminal allowed.
+
+| part | built | proven by |
+|---|---|---|
+| launcher | `scripts/ChartLab.ps1`, `make_shortcut.ps1`, desktop **ChartLab** | Cancel / No / already-running runs on port 8799 with a scratch workspace; the real dialog under PowerShell 5.1 found, read and cancelled |
+| terminal closed | priceData: `terminal_pids`, 2 s look, attach without the lock, settle, repair, `rev` / `changes_after`, a reused-pid lock taken over. ChartLab: `terminal.py` popup, `/api/terminal/open`, page banner, chart reload on `rev`, alerts on inserted / revised bars (LATE) | priceData `test_live.py` 27; `test_live_resume.py`, with planted controls; the real run below |
+| saves | localStorage backup until confirmed, retry, keepalive flush, leave warning, restore, badge | `test_saves_favourites.py` (a server that refuses saves, then takes them) |
+| favourites | favourite tools bar, stars in the tool menus, essentials, Alt keys | `test_saves_favourites.py` |
+
+**The real run** (port 8799, scratch workspace, account 1515290012):
+* the terminal was closed with `CloseMainWindow`: gone at +4.0 s, `down` at +4.3 s, `terminal_open: false` at
+  +5.4 s; the popup was on screen and the banner on the page;
+* reopened with the banner's button: the process ran at +0.8 s, the popup closed itself, the layer was live again
+  (probe 47,520 minutes equal), the banner went and the badge read "● LIVE";
+* 396 terminal minutes over 33 symbols around the outage: 0 missing, 0 extra, 0 different.
+
+**It found:**
+1. `/api/live` hung for more than 5 s while the attach waited for the starting terminal (fixed in priceData);
+2. the close minute of 19 crosses came back short and was revised a minute later, and alerts did not re-check revised
+   bars (fixed);
+3. closing ChartLab's window leaves the writer lock, which a reused pid could make look alive (fixed in priceData).
+
+**Limits:**
+* The attach probe still holds the lock for about a second.
+* A higher-timeframe close alert is not re-judged on a late bar.
+* Closing the "ChartLab live" window kills the server without its clean-up. The writer lock is taken over at the
+  next start, and every written bar is already on disk.

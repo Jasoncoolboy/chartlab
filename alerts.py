@@ -83,6 +83,7 @@ CLOSE_TFS = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M3
 CHANNELS = ("app", "telegram", "email", "webhook")
 TRIGGERS = ("touch", "close")
 HEALTH_GRACE_S = 60
+LATE_S = 90                     # live mode: a bar reported this long after it ended is marked LATE in the message
 LEVEL_KINDS = ("horizontal-line", "horizontal-ray", "price-label", "price-note")
 LINE_KINDS = ("trend-line", "ray", "extended-line", "info-line", "trend-angle")
 ZONE_KINDS = ("rectangle",)
@@ -598,6 +599,7 @@ class AlertEngine:
         self.interval = interval
         self.last_check, self.last_error, self.data_last = None, None, {}
         self.health = {"state": None, "since": None, "reported": None}
+        self._chg_seq = None    # the live layer's change log: bars inserted / revised behind the cursor are checked
         self._stop = threading.Event()
         self._outbox: queue.Queue = queue.Queue()
         self._threads = []
@@ -642,6 +644,7 @@ class AlertEngine:
         """One pass over every active alert; returns the events fired (also queued for sending)."""
         now = _now() if now is None else now
         fired = []
+        late = self._late_bars()
         with self.store.lock:
             dirty = False
             for a in self.store.alerts:
@@ -652,6 +655,8 @@ class AlertEngine:
                     continue
                 try:
                     evs = self._check_one(a)
+                    if late.get(a["symbol"]) and a["status"] == "active":
+                        evs += self._check_late(a, late[a["symbol"]])
                 except Exception as exc:                         # noqa: BLE001 - one bad alert does not stop the rest
                     a["error"] = f"{type(exc).__name__}: {exc}"
                     dirty = True
@@ -681,7 +686,10 @@ class AlertEngine:
         if state == "down" and h["reported"] != "down" and now - h["since"] >= HEALTH_GRACE_S:
             h["reported"] = "down"
             ev = ("ChartLab: live feed DOWN", f"The FTMO terminal feed is {st.get('state')}: {st.get('why')}. "
-                  "Alerts fire again when it is back (the missed minutes are backfilled and checked).")
+                  + ("Open the FTMO terminal again; ChartLab carries on by itself. " if st.get("terminal_open") is False
+                     else "")
+                  + "Alerts fire again when it is back (the missed minutes are caught up and checked; a touch made "
+                    "meanwhile is reported, marked LATE).")
         elif state == "ok" and h["reported"] == "down":
             h["reported"] = "ok"
             ev = ("ChartLab: live feed back", f"The FTMO terminal feed is live again (server {st.get('server_now')}).")
@@ -692,6 +700,57 @@ class AlertEngine:
         return [self.store.add_event({"alert": None, "symbol": "", "name": ev[0], "bar_t": None, "price": None,
                                       "text": f"{ev[0]}\n{ev[1]}\nDetected {fmt_time(_now(), 'MYT')}",
                                       "channels": chans, "detected": int(_now()), "sent": {}, "health": state})]
+
+    def _late_bars(self) -> dict:
+        """{symbol: [UTC seconds]} of M1 bars the live layer inserted or revised since the last pass, behind bars it
+        had already written: priceData's REPAIR (minutes a reopened terminal downloaded late) and its re-check (a bar
+        whose terminal copy changed, e.g. the minute the terminal closed in, which a reopened terminal first serves
+        without its last seconds). Changes from before the engine's first look are skipped (walked normally)."""
+        if not hasattr(self.feed, "live_changes"):
+            return {}
+        if self._chg_seq is None:
+            self._chg_seq = self.feed.live_changes(1 << 62)[0]
+            return {}
+        seq, changes = self.feed.live_changes(self._chg_seq)
+        self._chg_seq = seq
+        out: dict = {}
+        for c in changes:
+            if c["kind"] in ("insert", "revise"):
+                out.setdefault(c["symbol"], set()).update(c["times"])
+        return {s: sorted(v) for s, v in out.items()}
+
+    def _check_late(self, a: dict, times: list) -> list:
+        """Bars inserted or revised BEHIND the alert's cursor (``last_t``): each is checked as a complete M1 bar against
+        the bar before it, and fires LATE. A bar the alert already fired on (``touch_bar``, or inside its cooldown) is
+        not fired again. A close condition on a higher timeframe is not re-judged (its bar was judged
+        when it completed: a documented limit)."""
+        if a["status"] != "active" or a.get("last_t") is None:
+            return []
+        if a["cond"].startswith("close_") and a["tf"] != "M1":
+            return []
+        fr = self.feed.frame(a["symbol"], "M1")
+        arm = self._arm(a)
+        lo = max(int(a["since"]), int(arm["t"]) + 60 if arm is not None else 0)
+        events = []
+        for t in times:
+            if t < lo or t > a["last_t"]:                 # ahead of the cursor: the normal walk takes it
+                continue
+            if a.get("touch_bar") == t or (a.get("next_ok") and t < a["next_ok"]):
+                continue
+            i = int(np.searchsorted(fr.t, t, side="left"))
+            if i >= len(fr.t) or int(fr.t[i]) != t:
+                continue
+            prev_t, prev_c = (int(fr.t[i - 1]), float(fr.c[i - 1])) if i > 0 else (None, None)
+            h, l, c = float(fr.h[i]), float(fr.l[i]), float(fr.c[i])
+            if not len(hits(a["cond"], a["geom"], [t], [h], [l], [c], prev_t, prev_c)):
+                continue
+            events.append(self._fire(a, t, c, h, l))
+            a["_moved"] = True
+            if a["repeat"] == "once":
+                a["status"] = "triggered"
+                break
+            a["next_ok"] = max(int(a.get("next_ok") or 0), t + 60 * int(a.get("cooldown_min") or 60))
+        return events
 
     def _check_one(self, a: dict) -> list:
         sym = a["symbol"]
@@ -813,12 +872,16 @@ class AlertEngine:
         what = (f"touched intrabar, M1 bar {fmt_time(bar_t, tz)} still forming: now {close:.{d}f} (high {high:.{d}f}, "
                 f"low {low:.{d}f} so far)" if intrabar else
                 f"{bar_tf} bar {fmt_time(bar_t, tz)}: close {close:.{d}f} (high {high:.{d}f}, low {low:.{d}f})")
+        late = live and not intrabar and _now() - (bar_t + SECONDS.get(bar_tf, 60)) > LATE_S
+        if late:
+            what += (f"\nLATE: this bar ended {int((_now() - bar_t - SECONDS.get(bar_tf, 60)) // 60)} min before ChartLab "
+                     "saw it (the FTMO terminal was closed or the bar arrived late)")
         text = (f"ChartLab alert: {a['name']}\n{what}\n"
                 + (f"{a['message']}\n" if a.get("message") else "")
                 + f"Detected {fmt_time(_now(), tz)} - priceData (FTMO BID)" + (" + live layer" if live else ""))
         ev = {"alert": a["id"], "symbol": a["symbol"], "name": a["name"], "bar_t": bar_t, "price": close,
               "text": text, "channels": list(a["channels"]), "detected": int(_now()), "sent": {},
-              "intrabar": bool(intrabar)}
+              "intrabar": bool(intrabar), "late": bool(late)}
         return self.store.add_event(ev)
 
     # ----------------------------------------------------------- sending

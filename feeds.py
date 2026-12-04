@@ -232,6 +232,7 @@ class PriceDataFeed:
             raise FeedError(f"limit must be 1..{MAX_LIMIT}, got {limit}")
         if before is not None and after is not None:
             raise FeedError("give 'before' or 'after', not both")
+        rev = self.live_rev(symbol)                   # read BEFORE the frame: a later change moves it past this
         fr = self.frame(symbol, tf, pre_clean)
         if after is not None:
             a = int(np.searchsorted(fr.t, int(after), side="left"))
@@ -243,6 +244,8 @@ class PriceDataFeed:
                "total": int(len(fr.t)), "start": int(a),
                "first": int(fr.t[0]) if len(fr.t) else None, "last": int(fr.t[-1]) if len(fr.t) else None,
                "pre_clean_until": fr.pre_clean_until, "built": tf in BUILT}
+        if rev is not None:
+            out["rev"] = rev
         out.update(self._pack(fr, a, b))
         return out
 
@@ -354,6 +357,27 @@ class PriceDataFeed:
                 "source": "priceData COST_MODELS (docs/COSTS.md)"}
 
     # ---------------------------------------------------------------- live
+    def live_rev(self, symbol: str) -> int | None:
+        """The live layer's change counter for ``symbol`` (priceData ``LiveSync.rev``): it moves when bars change other
+        than by an append - minutes a reopened terminal downloaded late and the repair inserted, a revised bar. A page
+        that sees it move reloads that chart. None when not live."""
+        if self.live is None or not hasattr(self.live, "rev"):
+            return None
+        return int(self.live.rev(symbol))
+
+    def live_changes(self, after: int = 0) -> tuple:
+        """(latest seq, the live layer's changes after ``after`` that are not appends), times in UTC seconds:
+        ``{seq, symbol, kind insert / revise / remove, times}``. (0, []) when not live."""
+        if self.live is None or not hasattr(self.live, "changes_after"):
+            return 0, []
+        seq, changes = self.live.changes_after(int(after))
+        out = []
+        for c in changes:
+            server = pd.DatetimeIndex(pd.to_datetime(np.asarray(c["times"], dtype="int64"), unit="s"))
+            utc = pd.DatetimeIndex(sources.ftmo_server_to_utc(server))
+            out.append(dict(c, times=[int(x) for x in utc.asi8 // 10**9]))
+        return int(seq), out
+
     def live_status(self) -> dict | None:
         """The live layer's status (state live / down / stale / stopped, integrity, server time), None when not live."""
         if self.live is None:
@@ -429,6 +453,7 @@ class PriceDataFeed:
         out = {"live": self.live is not None, "symbol": symbol, "tf": tf, "status": self.live_status()}
         if self.live is None:
             return out
+        out["rev"] = self.live_rev(symbol)            # read BEFORE the frame (see ``live_rev``)
         fr = self.frame(symbol, tf)
         a = int(np.searchsorted(fr.t, int(after), side="right")) if after is not None else max(0, len(fr.t) - 1)
         b = min(len(fr.t), a + int(limit))
