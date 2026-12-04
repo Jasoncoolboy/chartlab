@@ -1,0 +1,26 @@
+# AGENTS.md - for Codex or any other agent
+
+ChartLab: offline TradingView-style HTML charts and setup pages, and the local Workstation (`python run.py serve
+[--live]`), all on priceData's FTMO bars. Start with `CLAUDE.md` (the rules) and `NEXT-SESSION.md` (current state,
+next steps, owner questions), then `README.md`. Workstation design and status: `docs/WORKSTATION_PLAN.md`.
+
+Rules:
+* FTMO bars and costs come from priceData (`C:\personalCode\tradingProjects\priceData`) only. Clean years from 2022;
+  pre-clean bars are context only; live bars (`--live`) are display and alerts only. Never a tested or quoted number
+  off either.
+* A page is a picture, not evidence. The legacy `engine.py` / `backtest` is a demo, never quoted.
+* Never commit or print `workspace/` (the owner's drawings, layouts, alerts incl. the Telegram token / SMTP password,
+  practice journals). Tests never send a real message; a real live check uses a scratch `--workspace`.
+* Never edit the owner's `PROJECT_SUMMARY.md` or `temp.txt`. Never edit a module a running server imports.
+* The static viewers stay on lightweight-charts 4.2.0 (engulfingCore calls v4 APIs); the workstation uses 5.3.0.
+* The working tree is CRLF (index LF): patch files with a Python bytes script that keeps CRLF, never a shell heredoc
+  with backslashes. Never hand an MSYS `/c/...` path to Python.
+
+Resume:
+```bash
+python -m unittest discover -s tests          # 260 pass, about 4 minutes
+python run.py serve --open                    # the workstation; --live with the FTMO terminal open
+```
+
+Commits: feature branch -> PR -> merge into `main` (github.com/Jasoncoolboy/chartlab). A completed session ends with a
+commit and a push.

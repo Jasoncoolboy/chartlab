@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- **Live mode** (owner, 2026-12-03/04: a live feed for the alerts; the reader "in pricedata only"; "sync it
+  accordingly rather than when refresh it replaces"; the refresh "as it is currently"; "intrabar as it touches").
+  `python run.py serve --live` runs priceData's live layer (`price_data/live.py`: the one read-only reader of the
+  owner's RUNNING FTMO terminal; it never starts one) inside the server. `pricedata.live_module` / `live_extension`;
+  `feeds.PriceDataFeed(live=)` splices the live bars onto every frame (native and built timeframes, complete bins only;
+  only the small tail is re-spliced when the live file changes), and adds `forming(symbol, tf)` (the bar still forming
+  on any timeframe = the frame's M1 of its bin folded with the terminal's forming minute), `tick`, `live_status`,
+  `live_bars` and `quotes`. New routes `/api/live` and `/api/quotes`; `/api/info` says `live`.
+- **Alerts in real time**: the engine checks every second in live mode; `trigger` = `touch` (default: the M1 bar still
+  forming, fires as price touches, once per bar, never again when that bar completes) or `close`; the dialog offers
+  both. **Feed health**: the live layer down or stale for a minute sends one "live feed DOWN" and one "back" message
+  on the active alerts' channels. Messages say whether they fired intrabar and that the bar came from the live layer.
+- **The page in live mode**: every chart that shows the newest bars polls `/api/live` about once a second, updates the
+  forming bar in place and appends bars that complete; a **● LIVE** badge (state, account, integrity in its tooltip),
+  `LIVE` in the legend, faster alert-event polling, and the watchlist on the live BID (every 5 s).
+
+### Fixed
+
+- **An alert could fire on a touch made before it existed.** `since` is the minute an alert is made in, and its high /
+  low so far counted. Seen on the first real run: an "at or below" alert fired 2 s after it was made, on that minute's
+  earlier low. Alerts are now **armed** when created, resumed or moved. On the minute that holds that moment, only
+  price seen after arming counts: a high / low beyond those at the engine's first look, and the closes since. A cross
+  is measured from the price at arming. Without that first look (no live layer, or the minute already over) the
+  minute is skipped, so without `--live` the first bar checked is the next one, as the docs always said. A moved
+  drawing re-arms its alert.
+- The engine's status reports the interval it really uses (1 s in live mode).
+
+### Tests
+
+- `test_live_feed.py` (13):
+  - on real EURUSD cut 4.5 days before its end, the live frames equal priceData's NATIVE M1, M5, M15, M30, H1, H4,
+    D1, W1 and MN bar for bar, and a built H2 equals the uncut build;
+  - the forming bar = a brute-force fold;
+  - touch timing equals an independent walk (dense and sparse checks); a planted look-ahead fires early and is
+    caught; close-trigger alerts wait for the complete bar;
+  - arming, with a planted control: the old minute-floored rule fires on the pre-arming high;
+  - feed health; `/api/live` and `/api/quotes`;
+  - the page in headless Edge follows a growing live layer on M5 and H1: its bars always equal the feed's bars plus
+    its forming bar, and the badge shows the state.
+- priceData's own `tests/test_live.py` (18) tests the writer.
+- Suite: 260 tests pass.
+- Real run on the FTMO terminal (account 1515290012):
+  - the page followed the live layer: 9 forming-bar states in 25 s, equal to the feed;
+  - three of four alerts set 1-3 points from the price fired intrabar on real touches, the earliest within about a
+    second;
+  - the watchlist matched the chart.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

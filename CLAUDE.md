@@ -4,7 +4,7 @@ Offline TradingView-style HTML charts and setup pages for any system, from FTMO 
 true UTC inside, Malaysian time on screen. Source of truth: `README.md`, `docs/AI_INTEGRATION.md`,
 `NEXT-SESSION.md`. A page is a picture, not evidence.
 
-## Workstation (v0.6.0, 2026-12-03)
+## Workstation (v0.7.0, 2026-12-04)
 
 `python run.py serve` = the local TradingView-style desk (server.py, feeds.py, assets/workstation/); README
 "Workstation", docs/WORKSTATION_PLAN.md (library benchmark, status). The static viewers stay on lightweight-charts 4.2.0
@@ -13,7 +13,11 @@ Owner's drawings / layouts / setups / exports / alerts (incl. the Telegram token
 live in `workspace/` (git-ignored; never commit or print the secrets). From Python, the folder that CONTAINS chartlab is
 `C:\personalCode\tradingProjects`. v0.6.0 added `alerts.py` (engine + Telegram / e-mail / webhook), sessions and
 previous-period levels, the replay slider, practice trades, look / view settings, drawing revisions (409 + banner).
-Alerts fire only when priceData gets the bar (no live feed: an owner question). Tests never send a real message.
+LIVE (v0.7.0): `python run.py serve --live` runs priceData's live layer (`price_data/live.py`, the one reader of the
+RUNNING FTMO terminal; never starts one; one writer per priceData root): charts follow the forming bar, alerts fire
+intrabar as price touches (armed at creation: never on a pre-creation touch), feed down / back messages. Live bars
+are display and alerts only, never a tested or quoted number. Without `--live`, alerts fire when priceData gets the
+bar. Tests never send a real message; a real run uses a scratch `--workspace` so the owner's channels stay silent.
 Never hand an MSYS `/c/...` path to Python or a native program (it made a stray `C:\c\`, 2026-12-02).
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
