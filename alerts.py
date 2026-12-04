@@ -1,14 +1,22 @@
 """Price alerts for the ChartLab Workstation: kept in the workspace, checked by the server on new priceData bars, and
 sent to the page (a desktop notification), Telegram, e-mail or a webhook.
 
-Data: priceData only (owner rule, 2026-09-26). An alert fires when new M1 bars land in priceData: the engine re-checks
-every few seconds and the feed re-reads a frame when its file changes. With priceData refreshed by hand
-(``update_data.py``) that is when the refresh runs; a live feed later plugs in behind the same feed methods and makes
-alerts real-time. Every message names the BAR time that fired it and the time it was detected.
+Data: priceData only (owner rule, 2026-09-26). Without a live feed an alert fires when new M1 bars land in priceData
+(the engine re-checks every ``interval_s`` and the feed re-reads a frame when its file changes), i.e. when a refresh
+runs. LIVE (``python run.py serve --live``, owner 2026-12-04): the feed carries priceData's live layer (the FTMO
+terminal's closed M1, synced by priceData's ``LiveSync``) and the bar still forming, the engine checks every second, and
+an alert fires INTRABAR, as price touches (owner: "intrabar as it touches"): within about a second of the tick. Every
+message names the BAR time that fired it, whether it fired intrabar, and the time it was detected.
 
 Rules (one implementation, tests/test_alerts.py):
 
 * An alert reads only bars that OPEN at or after ``since`` (default: the moment it was created), never older ones.
+* ARMING (2026-12-04): a price alert is armed when it is created, resumed or moved (its drawing / geometry changed).
+  On the M1 bar that holds that moment only price seen AFTER arming counts: a high / low beyond the bar's high / low at
+  the engine's first look after arming (live: within about a second) and the closes seen since; a cross is measured
+  from the price at that first look. Without that look (no live layer, or the minute was already over) the bar is
+  skipped. So an alert never fires on a touch made before it existed; at worst a touch inside that one minute is
+  missed. ``since`` given explicitly (tests, back-checks) arms nothing.
 * Price conditions on M1 BID bars, intrabar (a bar's high / low), against the previous bar's close:
 
   ========== ==========================================================================
@@ -26,7 +34,14 @@ Rules (one implementation, tests/test_alerts.py):
 * Geometry: ``level`` (a price), ``line`` (two points; extended both ways, its value read at each bar's open time) or
   ``zone`` (low, high: ``enter`` / ``exit`` only). An alert made from a drawing follows the drawing when it is moved
   (``AlertStore.sync_drawings``); a removed drawing leaves the alert on its last geometry, flagged.
+* ``trigger`` (price conditions): ``touch`` (default) = also the M1 bar still forming, so a level fires as it is
+  touched; ``close`` = complete M1 bars only. A bar that fired intrabar is not fired again when it completes
+  (``touch_bar``); a touch between two checks is not missed (the forming bar's high / low hold every tick so far, and a
+  bar that completes is checked whole). ``last_t`` advances over COMPLETE bars only. ``close_above`` / ``close_below``
+  always wait for the ``tf`` bar to close.
 * ``repeat``: ``once`` (then ``triggered``) or ``every`` (again after ``cooldown_min`` minutes of bar time).
+* Feed health (live): the live layer going down or stale for ``HEALTH_GRACE_S`` sends one "live feed down" message and
+  one "back" message, on the channels of the active alerts.
 * ``expires``: a wall-clock UTC time; after it the alert is ``expired`` and no longer checked.
 
 Secrets (the Telegram token, the SMTP password) live in ``workspace/alerts/config.json`` (the workspace is
@@ -66,6 +81,8 @@ FOR_GEOM = {
 CLOSE_TFS = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30", "H1", "H2", "H3", "H4", "H6",
              "H8", "H12", "D1")
 CHANNELS = ("app", "telegram", "email", "webhook")
+TRIGGERS = ("touch", "close")
+HEALTH_GRACE_S = 60
 LEVEL_KINDS = ("horizontal-line", "horizontal-ray", "price-label", "price-note")
 LINE_KINDS = ("trend-line", "ray", "extended-line", "info-line", "trend-angle")
 ZONE_KINDS = ("rectangle",)
@@ -79,6 +96,15 @@ class AlertError(ValueError):
 
 class SendError(RuntimeError):
     pass
+
+
+def _rearm(a: dict, now: float | None = None) -> None:
+    """Arm the alert at ``now`` (see ARMING in the module docstring): only bars from now on, and on the bar holding
+    ``now`` only price seen after it."""
+    now = _now() if now is None else now
+    a["armed"], a["arm"] = int(now), None
+    a["since"] = max(a.get("since") or 0, int(now // 60 * 60))
+    a["last_t"] = None
 
 
 def _now() -> float:
@@ -460,15 +486,20 @@ class AlertStore:
         repeat = body.get("repeat") or "once"
         if repeat not in ("once", "every"):
             raise AlertError("repeat must be once or every")
+        trigger = body.get("trigger") or "touch"
+        if trigger not in TRIGGERS:
+            raise AlertError(f"trigger must be one of {', '.join(TRIGGERS)}")
         channels = [c for c in (body.get("channels") or ["app"]) if c in CHANNELS] or ["app"]
         now = _now()
         since = int(body["since"]) if body.get("since") not in (None, "") else int(now // 60 * 60)
         expires = int(body["expires"]) if body.get("expires") not in (None, "") else None
         if expires is not None and expires <= now:
             raise AlertError("the expiry is in the past")
+        armed = None if body.get("since") not in (None, "") else int(now)
         a = {"id": secrets.token_hex(5), "symbol": sym, "cond": cond, "geom": geom, "tf": tf if cond.startswith("close_")
              else "M1", "repeat": repeat, "cooldown_min": max(1, int(body.get("cooldown_min") or 60)),
              "message": str(body.get("message") or "")[:500], "channels": channels, "since": since,
+             "trigger": "close" if cond.startswith("close_") else trigger, "touch_bar": None, "armed": armed, "arm": None,
              "expires": expires, "status": "active", "drawing": drawing, "drawing_missing": False, "label": label,
              "created": int(now), "fired": 0, "last_fired": None, "last_t": None, "next_ok": None,
              "digits": info.get("digits") or 5}
@@ -485,14 +516,20 @@ class AlertStore:
                 if body["status"] not in ("active", "paused"):
                     raise AlertError("status can be set to active or paused")
                 if body["status"] == "active" and a["status"] != "active":
-                    a["since"] = max(a.get("since") or 0, int(_now() // 60 * 60))   # resumed: from now on
-                    a["last_t"], a["next_ok"] = None, None
+                    _rearm(a)                                                        # resumed: from now on
+                    a["next_ok"] = None
                 a["status"] = body["status"]
             if "geom" in body:
                 g = check_geom(body["geom"])
                 if a["cond"] not in FOR_GEOM[g["kind"]]:
                     raise AlertError(f"a {g['kind']} alert takes {', '.join(FOR_GEOM[g['kind']])}")
+                if g != a["geom"]:
+                    _rearm(a)                                                        # moved: from now on
                 a["geom"], a["drawing"] = g, None
+            if "trigger" in body:
+                if body["trigger"] not in TRIGGERS:
+                    raise AlertError(f"trigger must be one of {', '.join(TRIGGERS)}")
+                a["trigger"] = "close" if a["cond"].startswith("close_") else body["trigger"]
             for k in ("message", "channels", "repeat", "cooldown_min", "expires", "label"):
                 if k in body:
                     a[k] = body[k]
@@ -525,6 +562,7 @@ class AlertStore:
                 except AlertError:
                     continue
                 if g != a["geom"] and g["kind"] == a["geom"]["kind"]:
+                    _rearm(a)                                                        # moved: from now on
                     a["geom"], a["drawing_missing"] = g, False
                     a["name"] = describe(a, a.get("digits") or 5)
                     changed += 1
@@ -559,6 +597,7 @@ class AlertEngine:
         self.feed, self.store = feed, store
         self.interval = interval
         self.last_check, self.last_error, self.data_last = None, None, {}
+        self.health = {"state": None, "since": None, "reported": None}
         self._stop = threading.Event()
         self._outbox: queue.Queue = queue.Queue()
         self._threads = []
@@ -579,13 +618,24 @@ class AlertEngine:
                 self.check()
             except Exception:                                    # noqa: BLE001 - keep the engine alive
                 self.last_error = traceback.format_exc(limit=3)
-            wait = self.interval or self.store.config(raw=True).get("interval_s") or 15
-            self._stop.wait(max(2.0, float(wait)))
+            live = getattr(self.feed, "live", None) is not None
+            self._stop.wait(max(0.5 if live else 2.0, float(self._interval())))
+
+    def _interval(self) -> float:
+        """Seconds between checks: 1 with the live layer (intrabar), else the configured ``interval_s``."""
+        if self.interval:
+            return self.interval
+        return 1.0 if getattr(self.feed, "live", None) is not None else (self.store.config(raw=True).get("interval_s") or 15)
 
     def status(self) -> dict:
         return {"running": any(t.is_alive() for t in self._threads), "last_check": self.last_check,
-                "interval_s": self.interval or self.store.config(raw=True).get("interval_s"),
-                "last_error": self.last_error, "data_last": self.data_last, "feed": getattr(self.feed, "name", "")}
+                "interval_s": self._interval(),
+                "last_error": self.last_error, "data_last": self.data_last, "feed": getattr(self.feed, "name", ""),
+                "live": self._live_status(), "health": dict(self.health)}
+
+    def _live_status(self):
+        fn = getattr(self.feed, "live_status", None)
+        return fn() if fn else None
 
     # ----------------------------------------------------------- checking
     def check(self, now: float | None = None) -> list:
@@ -613,9 +663,35 @@ class AlertEngine:
             if dirty:
                 self.store.save()
         self.last_check = int(now)
+        fired += self._check_health(now)
         for ev in fired:
             self._outbox.put(ev)
         return fired
+
+    def _check_health(self, now: float) -> list:
+        """One "live feed down" message once the live layer has been down / stale for HEALTH_GRACE_S, one "back"."""
+        st = self._live_status()
+        if st is None:
+            return []
+        state = "ok" if st.get("state") == "live" else "down"
+        h = self.health
+        if state != h["state"]:
+            h["state"], h["since"] = state, now
+        ev = None
+        if state == "down" and h["reported"] != "down" and now - h["since"] >= HEALTH_GRACE_S:
+            h["reported"] = "down"
+            ev = ("ChartLab: live feed DOWN", f"The FTMO terminal feed is {st.get('state')}: {st.get('why')}. "
+                  "Alerts fire again when it is back (the missed minutes are backfilled and checked).")
+        elif state == "ok" and h["reported"] == "down":
+            h["reported"] = "ok"
+            ev = ("ChartLab: live feed back", f"The FTMO terminal feed is live again (server {st.get('server_now')}).")
+        if ev is None:
+            return []
+        with self.store.lock:
+            chans = sorted({c for a in self.store.alerts if a["status"] == "active" for c in a["channels"]} | {"app"})
+        return [self.store.add_event({"alert": None, "symbol": "", "name": ev[0], "bar_t": None, "price": None,
+                                      "text": f"{ev[0]}\n{ev[1]}\nDetected {fmt_time(_now(), 'MYT')}",
+                                      "channels": chans, "detected": int(_now()), "sent": {}, "health": state})]
 
     def _check_one(self, a: dict) -> list:
         sym = a["symbol"]
@@ -625,21 +701,42 @@ class AlertEngine:
         if len(m1.t):
             self.data_last[sym] = int(m1.t[-1])
         start = a["since"] if a.get("last_t") is None else a["last_t"] + 1
+        events = []
+        arm = self._arm(a)
+        if arm is not None and start <= arm["t"]:
+            start = arm["t"]
+            i = int(np.searchsorted(fr.t, arm["t"], side="left"))
+            if arm.get("skip"):
+                start = arm["t"] + 60
+            elif i < len(fr.t) and int(fr.t[i]) == arm["t"]:          # the arm bar is complete: price after arming
+                h, l, c = float(fr.h[i]), float(fr.l[i]), float(fr.c[i])
+                ph, pl = self._after_arm(arm, h, l, c)
+                if (len(hits(a["cond"], a["geom"], [arm["t"]], [ph], [pl], [c], arm["t"], arm["c"]))
+                        and a.get("touch_bar") != arm["t"] and not (a.get("next_ok") and arm["t"] < a["next_ok"])):
+                    events.append(self._fire(a, arm["t"], c, h, l))
+                    if a["repeat"] == "once":
+                        a["status"] = "triggered"
+                    else:
+                        a["next_ok"] = arm["t"] + 60 * int(a.get("cooldown_min") or 60)
+                a["last_t"], a["_moved"], start = arm["t"], True, arm["t"] + 60
+                if a["status"] != "active":
+                    return events
         lo = int(np.searchsorted(fr.t, start, side="left"))
         hi = len(fr.t)
         if tf != "M1":                       # only COMPLETE bars: the M1 data must reach past the bar's end
             data_end = int(m1.t[-1]) + 60 if len(m1.t) else 0
             hi = int(np.searchsorted(fr.t, data_end - SECONDS.get(tf, 60), side="right"))
         if hi <= lo:
-            return []
+            return events + (self._check_forming(a, fr) if self._touch(a) else [])
         prev_t = int(fr.t[lo - 1]) if lo > 0 else None
         prev_c = float(fr.c[lo - 1]) if lo > 0 else None
         idx = hits(a["cond"], a["geom"], fr.t[lo:hi], fr.h[lo:hi], fr.l[lo:hi], fr.c[lo:hi], prev_t, prev_c)
-        events = []
         for k in idx:
             i = lo + int(k)
             bt = int(fr.t[i])
             if a.get("next_ok") and bt < a["next_ok"]:
+                continue
+            if a.get("touch_bar") == bt:                 # fired on this bar while it was forming
                 continue
             events.append(self._fire(a, bt, float(fr.c[i]), float(fr.h[i]), float(fr.l[i])))
             if a["repeat"] == "once":
@@ -648,20 +745,80 @@ class AlertEngine:
             a["next_ok"] = bt + 60 * int(a.get("cooldown_min") or 60)
         a["last_t"] = int(fr.t[hi - 1]) if a["status"] == "active" else a.get("last_t")
         a["_moved"] = True
+        if self._touch(a) and a["status"] == "active":
+            events += self._check_forming(a, fr)
         return events
 
-    def _fire(self, a: dict, bar_t: int, close: float, high: float, low: float) -> dict:
+    def _check_forming(self, a: dict, fr) -> list:
+        """A touch alert on the M1 bar still forming: fires once per bar, as soon as the bar's high / low so far meet
+        the condition (against the close of the complete bar before it)."""
+        f = self.feed.forming(a["symbol"], "M1") if hasattr(self.feed, "forming") else None
+        if not f or a["status"] != "active" or a.get("touch_bar") == f["t"]:
+            return []
+        if f["t"] < a["since"] or (a.get("last_t") is not None and f["t"] <= a["last_t"]):
+            return []
+        if a.get("next_ok") and f["t"] < a["next_ok"]:
+            return []
+        arm, fh, fl = self._arm(a), f["h"], f["l"]
+        if arm is not None and f["t"] == arm["t"]:       # the bar it was armed in: only price after arming
+            if arm.get("skip"):
+                return []
+            fh, fl = self._after_arm(arm, f["h"], f["l"], f["c"])
+            prev_t, prev_c = arm["t"], arm["c"]
+        elif f.get("prev_t") is not None:                # the sync's own previous closed bar (no file-timing race)
+            prev_t, prev_c = int(f["prev_t"]), float(f["prev_c"])
+        else:
+            j = int(np.searchsorted(fr.t, f["t"], side="left"))
+            prev_t = int(fr.t[j - 1]) if j > 0 else None
+            prev_c = float(fr.c[j - 1]) if j > 0 else None
+        if not len(hits(a["cond"], a["geom"], [f["t"]], [fh], [fl], [f["c"]], prev_t, prev_c)):
+            return []
+        a["touch_bar"], a["_moved"] = f["t"], True
+        ev = self._fire(a, f["t"], f["c"], f["h"], f["l"], intrabar=True)
+        if a["repeat"] == "once":
+            a["status"] = "triggered"
+        else:
+            a["next_ok"] = f["t"] + 60 * int(a.get("cooldown_min") or 60)
+        return [ev]
+
+    def _arm(self, a: dict) -> dict | None:
+        """The arm bar of a price alert (ARMING, module docstring), taken at the engine's first look after arming:
+        ``{t, h, l, c}`` of the M1 bar forming then, or ``{t, skip}`` when that bar was not seen forming."""
+        if a.get("armed") is None or a["cond"].startswith("close_"):
+            return None
+        if a.get("arm") is None:
+            t = int(a["armed"]) // 60 * 60
+            f = self.feed.forming(a["symbol"], "M1") if hasattr(self.feed, "forming") else None
+            a["arm"] = ({"t": t, "h": float(f["h"]), "l": float(f["l"]), "c": float(f["c"])}
+                        if f and int(f["t"]) == t else {"t": t, "skip": True})
+            a["_moved"] = True
+        return a["arm"]
+
+    @staticmethod
+    def _after_arm(arm: dict, h: float, l: float, c: float) -> tuple:
+        """The arm bar's high / low as seen AFTER arming: a new extreme, else the range of the closes seen since."""
+        return (h if h > arm["h"] else max(arm["c"], c)), (l if l < arm["l"] else min(arm["c"], c))
+
+    @staticmethod
+    def _touch(a: dict) -> bool:
+        return not a["cond"].startswith("close_") and (a.get("trigger") or "touch") == "touch"
+
+    def _fire(self, a: dict, bar_t: int, close: float, high: float, low: float, intrabar: bool = False) -> dict:
         cfg = self.store.config(raw=True)
         tz, d = cfg.get("tz") or "MYT", a.get("digits") or 5
         a["fired"] = int(a.get("fired") or 0) + 1
         a["last_fired"] = bar_t
         bar_tf = a["tf"] if a["cond"].startswith("close_") else "M1"
-        text = (f"ChartLab alert: {a['name']}\n"
-                f"{bar_tf} bar {fmt_time(bar_t, tz)}: close {close:.{d}f} (high {high:.{d}f}, low {low:.{d}f})\n"
+        live = getattr(self.feed, "live", None) is not None
+        what = (f"touched intrabar, M1 bar {fmt_time(bar_t, tz)} still forming: now {close:.{d}f} (high {high:.{d}f}, "
+                f"low {low:.{d}f} so far)" if intrabar else
+                f"{bar_tf} bar {fmt_time(bar_t, tz)}: close {close:.{d}f} (high {high:.{d}f}, low {low:.{d}f})")
+        text = (f"ChartLab alert: {a['name']}\n{what}\n"
                 + (f"{a['message']}\n" if a.get("message") else "")
-                + f"Detected {fmt_time(_now(), tz)} - priceData (FTMO BID)")
+                + f"Detected {fmt_time(_now(), tz)} - priceData (FTMO BID)" + (" + live layer" if live else ""))
         ev = {"alert": a["id"], "symbol": a["symbol"], "name": a["name"], "bar_t": bar_t, "price": close,
-              "text": text, "channels": list(a["channels"]), "detected": int(_now()), "sent": {}}
+              "text": text, "channels": list(a["channels"]), "detected": int(_now()), "sent": {},
+              "intrabar": bool(intrabar)}
         return self.store.add_event(ev)
 
     # ----------------------------------------------------------- sending

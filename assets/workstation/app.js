@@ -302,7 +302,7 @@
     this.setBusy(true); this.msgEl.classList.add("hide");
     return api(this.url(q)).then(function (j) {
       if (ver !== self.ver) return;
-      self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v };
+      self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; self.liveForm = null;
       self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built;
       self.total = j.total;
       self.series.applyOptions({ priceFormat: priceFormat(self.cfg.symbol) });
@@ -320,6 +320,50 @@
     }).catch(function (e) {
       self.msgEl.textContent = e.message; self.msgEl.classList.remove("hide");
     }).then(function () { self.setBusy(false); });
+  };
+  /** Live mode: this chart follows the newest bars (not in replay, not scrolled back past a newer page). */
+  Cell.prototype.isLive = function () { return LIVE.on && !R && !this.moreNew; };
+  /** One live step: the bars completed since this chart's last complete bar and the bar still forming. */
+  Cell.prototype.liveStep = function () {
+    var self = this, B = this.B, n = B.t.length, ver = this.ver;
+    var formingShown = this.liveForm != null && n && B.t[n - 1] === this.liveForm;
+    var lastDone = formingShown ? (n > 1 ? B.t[n - 2] : null) : (n ? B.t[n - 1] : null);
+    return api("/api/live?symbol=" + encodeURIComponent(this.cfg.symbol) + "&tf=" + this.cfg.tf +
+      (lastDone != null ? "&after=" + lastDone : "")).then(function (j) {
+      LIVE.status = j.status;
+      if (!j.live || ver !== self.ver || !self.isLive() || self.busy > 0 || self.paging) return;
+      self.liveApply(j);
+    });
+  };
+  /** Put a /api/live answer on the chart: complete bars appended, the forming bar replaced in place. */
+  Cell.prototype.liveApply = function (j) {
+    var B = this.B, keys = ["t", "o", "h", "l", "c", "v"], n0 = B.t.length, added = 0, i;
+    var formingShown = this.liveForm != null && n0 && B.t[n0 - 1] === this.liveForm;
+    if (formingShown) keys.forEach(function (k) { B[k].pop(); });
+    var last = B.t.length ? B.t[B.t.length - 1] : -Infinity;
+    for (i = 0; i < (j.t || []).length; i++) {
+      if (j.t[i] <= last) continue;
+      B.t.push(j.t[i]); B.o.push(j.o[i]); B.h.push(j.h[i]); B.l.push(j.l[i]); B.c.push(j.c[i]); B.v.push(j.v[i]);
+      last = j.t[i]; added++;
+    }
+    var f = j.forming; this.liveForm = null;
+    if (f && f.t > last && !j.more) { B.t.push(f.t); B.o.push(f.o); B.h.push(f.h); B.l.push(f.l); B.c.push(f.c); B.v.push(f.v); this.liveForm = f.t; }
+    var n1 = B.t.length;
+    if (added || n1 !== n0 || (!formingShown && this.liveForm)) {   // a bar completed, appeared or went: rebuild once
+      this.setData(true);
+      if (added) { this.loadLevels(); paintStatus(); }
+      return;
+    }
+    if (!this.liveForm) return;
+    var k = n1 - 1, st = this.cfg.style, bar;               // only the forming bar changed: update it in place
+    if (st === "heikin") {
+      var p = this.lwc[k - 1], hc = (B.o[k] + B.h[k] + B.l[k] + B.c[k]) / 4, ho = p ? (p.open + p.close) / 2 : (B.o[k] + B.c[k]) / 2;
+      bar = { time: B.t[k] + OFF, open: ho, high: Math.max(B.h[k], ho, hc), low: Math.min(B.l[k], ho, hc), close: hc, volume: B.v[k] };
+    } else if (st === "line" || st === "area") bar = { time: B.t[k] + OFF, value: B.c[k], open: B.o[k], high: B.h[k], low: B.l[k], close: B.c[k], volume: B.v[k] };
+    else bar = { time: B.t[k] + OFF, open: B.o[k], high: B.h[k], low: B.l[k], close: B.c[k], volume: B.v[k] };
+    this.lwc[k] = bar;
+    this.series.update(bar);
+    if (!this.hover) this.legendBar(null);
   };
   Cell.prototype.showLatest = function () {
     var n = this.B.t.length;
@@ -444,7 +488,7 @@
     var B = this.B, n = B.t.length, sym = this.cfg.symbol, self = this;
     var i = idx == null ? n - 1 : idx;
     var h = "<div class='l1'><span class='sy' title='Change symbol'>" + esc(sym) + "</span><span class='tf' title='Change timeframe'>" + esc(this.cfg.tf) +
-      "</span><span class='src'>" + (this.built ? "built from M1 · " : "") + "FTMO BID" + (R ? " · REPLAY" : "") + "</span>" +
+      "</span><span class='src'>" + (this.built ? "built from M1 · " : "") + "FTMO BID" + (R ? " · REPLAY" : this.isLive() ? " · <b class='lv'>LIVE</b>" : "") + "</span>" +
       (cells.length > 1 ? "<a class='mx' title='Maximise / restore this chart (Alt+Enter)'>" + (S.max === this.index ? "❐" : "⛶") + "</a>" : "") + "</div>";
     if (!S.show.legend) i = -1;
     if (i >= 0 && i < n) {
@@ -1053,13 +1097,17 @@
         (q ? fmtP(q.c, s.symbol) : "") + "</span><span class='c " + (ch == null ? "" : ch >= 0 ? "up" : "dn") + "'>" + (ch == null ? "" : (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%") + "</span></div>";
     }).join("");
     Array.prototype.forEach.call(w.querySelectorAll(".wl"), function (r) { r.onclick = function () { pickSymbol(r.dataset.s); }; });
-    SYMLIST.forEach(function (s) {
-      if (WATCH[s.symbol] !== undefined) return;
-      WATCH[s.symbol] = null;
-      api("/api/bars?symbol=" + s.symbol + "&tf=D1&limit=2").then(function (j) {
-        if (j.c.length === 2) { WATCH[s.symbol] = { c: j.c[1], p: j.c[0] }; if (S.side === "watch") paintWatchRow(s.symbol); }
-      }).catch(function () { /* left blank */ });
-    });
+    if (!WATCH._t && !(WATCH._done && !LIVE.on)) quoteTick();
+  }
+  /** The watchlist prices (/api/quotes): the last D1 closes, or in live mode the live BID against the last day's
+   *  close, every 5 s while the watchlist is open. */
+  function quoteTick() {
+    clearTimeout(WATCH._t); WATCH._t = null;
+    if (S.side !== "watch" || !S.sideOpen) return;
+    api("/api/quotes").then(function (j) {
+      WATCH._done = true;
+      Object.keys(j.quotes).forEach(function (sym) { WATCH[sym] = j.quotes[sym]; if (S.side === "watch") paintWatchRow(sym); });
+    }).catch(function () { /* left as it was */ }).then(function () { if (LIVE.on) WATCH._t = setTimeout(quoteTick, 5000); });
   }
   function paintWatchRow(sym) {
     var r = document.querySelector(".wl[data-s='" + sym + "']"), q = WATCH[sym]; if (!r || !q) return;
@@ -1795,7 +1843,7 @@
         ALERTS.events = ALERTS.events.slice(0, 50);
         refreshAlerts();
       } else if (j.seq < ALERTS.seq) ALERTS.seq = j.seq;            // the server restarted with a shorter log
-    }).catch(function () { /* retry next tick */ }).then(function () { setTimeout(pollAlerts, 4000); });
+    }).catch(function () { /* retry next tick */ }).then(function () { setTimeout(pollAlerts, LIVE.on ? 1000 : 4000); });
   }
   function notifyAlert(ev) {
     toast("🔔 " + ev.name + " · bar " + C.fmtTime(ev.bar_t, OFF) + " " + S.tz + " · " + fmtP(ev.price, ev.symbol));
@@ -1841,6 +1889,7 @@
       "<span class='aZn'>Zone high</span><input class='aZn' id='aHigh' value='" + (pre.zone ? fmtP(pre.zone.high, sym) : "") + "'>" +
       "<span class='aTf'>Timeframe</span><select class='aTf' id='aTf'>" + CLOSE_TFS.filter(function (t) { return SYMS[sym].timeframes.indexOf(t) >= 0; }).map(function (t) {
         return "<option" + (t === c.cfg.tf ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" +
+      "<span class='aTg'>Fires</span><select class='aTg' id='aTrig'><option value='touch'>intrabar, as price touches</option><option value='close'>when the M1 bar closes</option></select>" +
       "<span>Trigger</span><span><select id='aRep'><option value='once'>only once</option><option value='every'>every time, at most every</option></select> " +
       "<input id='aCool' type='number' min='1' value='60' style='width:64px'> min</span>" +
       "<span>Expires</span><input id='aExp' placeholder='never (or YYYY-MM-DD HH:MM, " + S.tz + ")'>" +
@@ -1848,8 +1897,10 @@
       "<span>Send to</span><span>" + chans.map(function (ch) {
         return "<label class='ck'><input type='checkbox' data-ch='" + ch[0] + "'" + (ch[0] === "app" || ch[2] ? " checked" : "") + (ch[0] !== "app" && !ch[2] ? " disabled" : "") + "> " + ch[1] +
           (ch[0] !== "app" && !ch[2] ? " <span class='muted'>(off)</span>" : "") + "</label>"; }).join("") + " <a id='aChan' class='lnk'>channels…</a></span></div>" +
+      (LIVE.on ? "<p class='muted small'>LIVE: checked every second on " + sym + " BID from priceData's live layer (the FTMO terminal); an intrabar alert fires within about a second of the touch, " +
+        "once per bar. Only bars opening after now count.</p>" :
       "<p class='muted small'>Checked by the server on " + sym + " M1 BID bars as priceData gets new ones (last bar " + (last ? C.fmtTime(last, OFF) + " " + S.tz : "not read yet") +
-      "); only bars opening after now count. priceData is refreshed by update_data.py, so an alert fires when that brings the bar in.</p>" +
+      "); only bars opening after now count. priceData is refreshed by update_data.py, so an alert fires when that brings the bar in. Start the server with --live for real time.</p>") +
       "<p><button class='tb on' id='aGo'>Create alert</button> <span id='aErr' style='color:var(--down)'></span></p>");
     function curKind() { return d ? kind : $("aKind").value; }
     function fill() {
@@ -1859,12 +1910,13 @@
       Array.prototype.forEach.call(document.querySelectorAll("#mBody .aLv"), function (e) { e.classList.toggle("hide", !!d || k !== "level"); });
       Array.prototype.forEach.call(document.querySelectorAll("#mBody .aZn"), function (e) { e.classList.toggle("hide", !!d || k !== "zone"); });
       Array.prototype.forEach.call(document.querySelectorAll("#mBody .aTf"), function (e) { e.classList.toggle("hide", sel.value.indexOf("close_") !== 0); });
+      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aTg"), function (e) { e.classList.toggle("hide", sel.value.indexOf("close_") === 0); });
     }
     if (!d) $("aKind").onchange = fill;
     $("aCond").onchange = fill; fill();
     $("aChan").onclick = channelsModal;
     $("aGo").onclick = function () {
-      var body = { symbol: sym, cond: $("aCond").value, tf: $("aTf").value, repeat: $("aRep").value, cooldown_min: +$("aCool").value || 60,
+      var body = { symbol: sym, cond: $("aCond").value, tf: $("aTf").value, trigger: $("aTrig").value, repeat: $("aRep").value, cooldown_min: +$("aCool").value || 60,
         message: $("aMsg").value, channels: Array.prototype.filter.call(document.querySelectorAll("#mBody [data-ch]"), function (x) { return x.checked; }).map(function (x) { return x.dataset.ch; }) };
       if ($("aExp").value.trim()) { var ex = C.parseTime($("aExp").value, OFF); if (!isFinite(ex)) { $("aErr").textContent = "expiry: YYYY-MM-DD HH:MM"; return; } body.expires = ex; }
       var ready = Promise.resolve();
@@ -2185,6 +2237,29 @@
     try { if (WIN !== "main") { localStorage.setItem("chartlab.ws." + WIN + ".open", "1"); window.addEventListener("beforeunload", function () { localStorage.removeItem("chartlab.ws." + WIN + ".open"); }); } } catch (e) { /* private */ }
   }
 
+  // ------------------------------------------------------------------ live (python run.py serve --live)
+  var LIVE = { on: false, status: null, busy: false, last: 0 };
+  /** Every second: each chart that follows the newest bars takes its new bars and the forming one (/api/live). */
+  function liveTick() {
+    if (!LIVE.on) return;
+    var jobs = document.hidden ? [] : cells.filter(function (c) { return c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging; });
+    var p = jobs.length ? Promise.all(jobs.map(function (c) { return c.liveStep(); })) :
+      (Date.now() - LIVE.last > 5000 && activeCell() ? api("/api/live?symbol=" + activeCell().cfg.symbol + "&tf=M1").then(function (j) { LIVE.status = j.status; }) : Promise.resolve());
+    if (jobs.length || Date.now() - LIVE.last > 5000) LIVE.last = Date.now();
+    p.catch(function () { LIVE.status = { state: "unreachable", why: "the ChartLab server did not answer" }; })
+      .then(function () { paintLive(); setTimeout(liveTick, 1000); });
+  }
+  function paintLive() {
+    var b = $("stLive"); if (!b) return;
+    if (!LIVE.on) { b.className = "badge hide"; return; }
+    var st = LIVE.status || {}, s = st.state || "starting", ok = s === "live";
+    b.className = "badge " + (ok ? (st.integrity === "warn" ? "warn" : "ok") : "warn");
+    b.textContent = ok ? "● LIVE" + (st.integrity === "warn" ? " ⚠" : "") : "○ LIVE " + s.toUpperCase();
+    b.title = "priceData live layer (the FTMO terminal, BID): " + s + (st.why ? " - " + st.why : "") + (st.server_now ? "\nserver time " + st.server_now : "") +
+      "\nintegrity " + (st.integrity || "?") + (st.terminal && st.terminal.login ? "\naccount " + st.terminal.login + " " + (st.terminal.server || "") : "") +
+      "\nDisplay and alerts only - never a tested or quoted number.";
+  }
+
   // ------------------------------------------------------------------ boot
   function boot() {
     if (!L || !DR || !C) { document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>A library failed to load (assets/workstation/lib).</p>"; return; }
@@ -2210,6 +2285,7 @@
       buildTools(); buildSide(); bind(); buildGrid(); paintMax();
       api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
       pollAlerts();
+      LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
       document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>ChartLab server not reachable: " + esc(e.message) + ". Start it with <code>python run.py serve</code>.</p>";
@@ -2235,7 +2311,8 @@
         }), show: S.show, look: S.look, max: S.max,
         practice: PR ? { name: PR.name, at: PR.at, orders: practiceOrders(), stats: practiceStats() } : null,
         alerts: ALERTS.list.map(function (a) { return { id: a.id, status: a.status, symbol: a.symbol, cond: a.cond, fired: a.fired }; }),
-        alertSeq: ALERTS.seq, alertEvents: ALERTS.events.length };
+        alertSeq: ALERTS.seq, alertEvents: ALERTS.events.length,
+        live: { on: LIVE.on, status: LIVE.status, forming: cells.map(function (c) { return c.liveForm || null; }) } };
     },
     placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
