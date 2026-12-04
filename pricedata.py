@@ -293,6 +293,42 @@ def complete_until(symbol: str, m1_last, root: str | Path | None = None) -> pd.T
     return max(ends)
 
 
+def live_module(root: str | Path | None = None):
+    """priceData's LIVE LAYER (``price_data/live.py``): the FTMO terminal's closed M1 bars after the clean data,
+    synced minute by minute (``LiveSync``), integrity-checked, handed over to ``data/clean`` by the next refresh.
+    Display and alerts only - never a tested or quoted number (owner rule, 2026-12-04)."""
+    import importlib
+    return importlib.import_module(package(root).__name__ + ".live")
+
+
+def live_extension(symbol: str, timeframe: str, after, root: str | Path | None = None) -> pd.DataFrame:
+    """Server-clock bars of ``timeframe`` opening after the clean bar ``after`` (server time), from priceData's live
+    layer: priceData's own ``extension`` for its nine timeframes; ChartLab's built ones (M2..H12) from the same M1
+    (clean M1 from the next bin + live) with ``aggregate_m1``. Complete bars only. Empty when nothing is live."""
+    tf = timeframe.upper()
+    base = Path(root or DEFAULT_ROOT)
+    live = live_module(root)
+    if tf in TIMEFRAMES:
+        return live.extension(base, symbol, tf, after)
+    if tf not in BUILT_RULES:
+        raise ValueError(f"unknown timeframe {tf!r}")
+    lv = live.load_live(base, symbol)
+    if lv.empty:
+        return lv
+    start = bin_end(after, tf)
+    clean_m1 = pd.read_parquet(parquet_path(symbol, "M1", root), filters=[("Datetime", ">=", pd.Timestamp(start))])
+    tail = lv[lv.index > clean_m1.index[-1]] if len(clean_m1) else lv[lv.index >= start]
+    m1 = pd.concat([clean_m1[list(lv.columns)], tail]) if len(clean_m1) else tail
+    if m1.empty:
+        return lv.iloc[0:0]
+    built = aggregate_m1(m1, tf)
+    data_end = m1.index[-1] + pd.Timedelta(minutes=1)
+    keep = [t >= start and bin_end(t, tf) <= data_end for t in built.index]
+    out = built.loc[keep]
+    out.attrs = {}
+    return out
+
+
 def _m1_build(m1_server: pd.DataFrame, tf: str, start=None, end=None, clock: str = "utc",
               until=None) -> pd.DataFrame:
     """``tf`` built from server-clock M1 for the window [start, end) in ``clock``.

@@ -92,10 +92,11 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.6.0)
+## Workstation: a local TradingView-style desk (v0.7.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
+python run.py serve --live --open   # + live mode: the running FTMO terminal, charts and alerts in real time
 ```
 
 A local server charts **any of priceData's 33 symbols on any of 21 timeframes on demand**, and the page talks only to
@@ -115,7 +116,8 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Layouts** | 1, 2, 2 stacked, 1 + 2, 3, 2 × 2, 3 × 2, 4 × 2 charts on a screen, and the triads D1·H4·H1, H4·H1·M15, W1·D1·H4. Sync crosshair, scroll / zoom, symbol, replay time. **New window** opens another window that stays in sync (a second screen). Each window keeps its own layout in `workspace/layout.json`. |
 | **Replay** | click a bar or type a time, then play (0.5 to 10 a second) or step one bar of the active chart, or 1 / 5 / 15 / 60 minutes. One UTC cursor drives every chart and window; on every timeframe the bar still forming is built from the M1 bars that opened before the cursor. Indicators and setup marks see only what is known by then. Tested bar for bar against `pricedata.aggregate_m1` on M1 cut at the cursor, M5 to MN, across both US DST switches. The **slider** spans 500 bars of the active chart (or a day to a year) around the start: forward up to two days it folds the M1 bars in, further or backwards it rebuilds every chart at the new cursor (page-tested causal). |
 | **Practice trades** | in replay, **Trade** tab or **Shift+B / Shift+S**: market, limit or stop orders with a stop (required, its R; empty = 2 × ATR14 in pips) and an optional target, in pips or prices; break-even, close, cancel. An order acts from the next M1 bar (the one opening at the cursor); fills and exits are walked on priceData's M1 BID bars with **priceData's FTMO costs**: the spread once (a long buys the ask, a short's stop and target trigger on the ask), commission on both deals at the fill price, slippage per market fill (stops and market orders), a stop wins a bar that holds both. Net R, win rate, PF and drawdown in the tab; the journal is saved in `workspace/practice/`. Going back in time saves the session and starts a new one (a trade cannot be taken twice). Page test: a trade's fill, exit and net R equal an independent re-walk of priceData M1. |
-| **Alerts** | 🔔 **Alert**, right-click > Add alert, or a drawing's alert (right-click with a line, ray or rectangle selected): crossing, crossing up / down, at or above / below, a bar closing above / below (M1..H12, D1), entering / exiting a zone; once or every time with a cool-down; an expiry; a message. A trend-line alert follows the line in TIME (the dashed orange path on the chart; across a weekend it bends away from the drawn line, which is straight in bars), and moves with its drawing. Checked by the server (`alerts.py`) on priceData M1 BID bars every 15 s, so it works with the page closed; it fires when **priceData gets the bar** (`update_data.py`): there is no live feed yet. Sent to this page (notification + sound), **Telegram** (a bot token + chat id; *Find my chat id*), **e-mail** (SMTP, e.g. a Gmail app password) or a **webhook** (JSON, Discord, Slack, ntfy); *Send test* on each. Settings in `workspace/alerts/config.json` (git-ignored) or the environment (`CHARTLAB_TELEGRAM_TOKEN`, `CHARTLAB_TELEGRAM_CHAT_ID`, `CHARTLAB_SMTP_PASSWORD`); the page never gets the token or password back. Fired alerts: `workspace/alerts/events.jsonl`. |
+| **Alerts** | 🔔 **Alert**, right-click > Add alert, or a drawing's alert (right-click with a line, ray or rectangle selected): crossing, crossing up / down, at or above / below, a bar closing above / below (M1..H12, D1), entering / exiting a zone; once or every time with a cool-down; an expiry; a message. A trend-line alert follows the line in TIME (the dashed orange path on the chart; across a weekend it bends away from the drawn line, which is straight in bars), and moves with its drawing. Checked by the server (`alerts.py`) on priceData M1 BID bars, so it works with the page closed: with `--live` every second and intrabar (see **Live mode**); without it every 15 s, firing when **priceData gets the bar** (`update_data.py`). Only bars opening after an alert is made count. Sent to this page (notification + sound), **Telegram** (a bot token + chat id; *Find my chat id*), **e-mail** (SMTP, e.g. a Gmail app password) or a **webhook** (JSON, Discord, Slack, ntfy); *Send test* on each. Settings in `workspace/alerts/config.json` (git-ignored) or the environment (`CHARTLAB_TELEGRAM_TOKEN`, `CHARTLAB_TELEGRAM_CHAT_ID`, `CHARTLAB_SMTP_PASSWORD`); the page never gets the token or password back. Fired alerts: `workspace/alerts/events.jsonl`. |
+| **Live mode** | `python run.py serve --live` (v0.7.0): the server runs priceData's live layer (`price_data/live.py`, the one reader of the owner's RUNNING FTMO terminal; it never starts one, and there is one writer per priceData folder, so do not also run priceData's `scripts/live_sync.py`). Every chart showing the newest bars follows it: the bar still forming is drawn and updated about every second, bars that complete are appended (`/api/live`), the watchlist shows the live BID against the last day's close (`/api/quotes`), and a **● LIVE** badge in the status bar shows the layer's state (down, stale or an integrity warning in its tooltip). Alerts are checked every second and fire **intrabar, as price touches** (the default; *when the M1 bar closes* in the dialog), once per bar. An alert is **armed** when it is created, resumed or moved: on that minute only price seen after arming counts, so it never fires on a touch from before it existed (found on the first real run). The live feed going down or coming back for a minute sends one message on the active alerts' channels. Live bars are for display and alerts only, never a tested or quoted number. Without `--live` nothing changes. |
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
 | **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
 | **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
@@ -126,7 +128,7 @@ Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del
 
 API (JSON, times in UTC epoch seconds): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1]`,
 `/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
-`GET|PUT /api/layout`, `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
+`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
 /api/alerts`, `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
 revision it was loaded at): a stale one gets 409 with the saved drawings. The workspace
@@ -366,15 +368,20 @@ chartlab/
 ├── LICENSE             # MIT
 ├── CHANGELOG.md        # release history
 ├── chart.py            # stdlib-only generator: spec -> HTML  (the copyable unit)
-├── server.py           # the workstation's local server (`python run.py serve`)
-├── feeds.py            # PriceDataFeed: bars, built timeframes, paging, replay bins, notes, costs
+├── server.py           # the workstation's local server (`python run.py serve [--live]`)
+├── feeds.py            # PriceDataFeed: bars, built timeframes, paging, replay bins, notes, costs, live splice
+├── alerts.py           # alert store + engine (touch / close, arming, feed health) + Telegram / e-mail / webhook
 ├── assets/
 │   ├── viewer.html                 # TradingView-style viewer template (static pages)
 │   ├── lightweight-charts...js     # vendored charting library (v4.2.0, static pages)
 │   └── workstation/                # the workstation page: index.html, app.js, core.js, ws.css, lib/ (v5.3.0 + drawing)
+├── AGENTS.md / NEXT-SESSION.md     # where to start / the current state and handover
 ├── docs/
 │   ├── CHART_SPEC.md               # full JSON schema reference
-│   └── AI_INTEGRATION.md           # how to wire it into another system
+│   ├── AI_INTEGRATION.md           # how to wire it into another system
+│   ├── WORKSTATION_PLAN.md         # the workstation: plan, library benchmark, status per round
+│   ├── REVIEW_NAVIGATION.md        # setup-page review navigation
+│   └── history/                    # superseded handovers and notes
 ├── examples/
 │   └── sample_spec.json            # a valid, renderable spec
 ├── tests/
@@ -384,6 +391,8 @@ chartlab/
 │   ├── test_viewer.py              # runs pages in headless Edge/Chrome: what is actually drawn
 │   ├── test_workstation_server.py  # feed + server: built TFs, paging, replay bins, costs, security, export
 │   ├── test_workstation_page.py    # the workstation in headless Edge: replay cut test, drawings, setups, export
+│   ├── test_alerts.py              # alert rules, engine vs brute force on real bars, fake senders
+│   ├── test_live_feed.py           # live mode: splice = native bars, forming bar, touch timing + arming, page
 │   ├── workstation_core.test.js    # node: indicators causal (planted leak caught), replay folding
 │   ├── cdp.py                      # minimal headless-Edge driver (DevTools protocol)
 │   └── test_engine.py              # legacy engine: swap at 00:00 FTMO server, Wed->Thu x3
@@ -439,13 +448,16 @@ at one). About 10 s. `test_workstation_server.py` runs the feed and the server i
 `test_workstation_page.py` drives the workstation in headless Edge through the real server (needs Edge and the
 `websockets` package) and runs `workstation_core.test.js` and an indicator parity check with node; about 80 s.
 `test_alerts.py` checks the alert rules, the engine against a brute-force walk on real bars and the senders against
-local fakes (no real message is sent). The whole suite (246 tests) takes about 3.5 minutes.
+local fakes (no real message is sent). `test_live_feed.py` checks live mode on real EURUSD cut 4.5 days before its end (the live frames equal priceData's native bars M1..MN bar for bar), the forming bar, touch-alert timing against an independent walk with a planted look-ahead it must catch, arming with a planted control, feed health, and the page following a growing live layer in headless Edge. The whole suite (260 tests) takes about 4 minutes.
 
 ## Documentation
 
 - `docs/CHART_SPEC.md` — every field of the JSON spec.
 - `docs/AI_INTEGRATION.md` — the minimal contract for other systems/AIs.
 - `docs/WORKSTATION_PLAN.md` — the workstation: why, the library benchmark, phases and status.
+- `NEXT-SESSION.md` — the current state, next steps, owner questions; `AGENTS.md` — where an agent starts.
+- `docs/history/` — superseded handovers and to-do lists.
+- priceData's `docs/LIVE.md` — the live layer behind `serve --live`.
 - `CHANGELOG.md` — release history.
 
 ## License

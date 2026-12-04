@@ -6,6 +6,13 @@ later implements the same methods (``symbols``, ``bars``, ``bins``, ``notes``, `
 
 Every time in and out is true UTC, epoch SECONDS (ints). The display zone (MYT / UTC) is the page's business.
 
+LIVE (``python run.py serve --live``, owner 2026-12-04): with ``live=`` a priceData ``LiveSync`` (priceData's
+``price_data/live.py``, the one reader of the running FTMO terminal), every frame gets the live layer's bars after its
+clean end (``pricedata.live_extension``: closed M1 as synced; higher timeframes built from M1, complete bars only), and
+``forming(symbol, tf)`` folds the bar still forming from that M1 and the terminal's forming minute. The big clean frame
+stays cached; only the small live tail is spliced again when ``data/live`` changes. Live bars are for display and
+alerts only - never a tested or quoted number.
+
 Timeframes: priceData's native nine (M1 M5 M15 M30 H1 H4 D1 W1 MN) plus MT5's others that it does not store (M2 M3 M4
 M6 M10 M12 M20 H2 H3 H6 H8 H12), built from priceData M1 on the FTMO SERVER clock by ``pricedata.aggregate_m1`` - the
 same code that builds and checks every page from M1. Each built timeframe divides a day, so its bins sit on server
@@ -49,7 +56,7 @@ class FeedError(ValueError):
 
 
 class _Frame:
-    __slots__ = ("t", "o", "h", "l", "c", "v", "pre_clean_until", "nbytes", "stamp", "notes")
+    __slots__ = ("t", "o", "h", "l", "c", "v", "pre_clean_until", "nbytes", "stamp", "notes", "live_from")
 
     def __init__(self, df: pd.DataFrame, stamp):
         self.t = (df.index.asi8 // 1_000_000_000).astype(np.int64)
@@ -60,20 +67,39 @@ class _Frame:
         self.nbytes = sum(a.nbytes for a in (self.t, self.o, self.h, self.l, self.c, self.v))
         self.stamp = stamp
         self.notes = None
+        self.live_from = None                   # UTC seconds of the first live bar (None: clean bars only)
+
+    def extended(self, ext: pd.DataFrame) -> "_Frame":
+        """A new frame: these bars followed by ``ext`` (UTC index, bars after the last one here)."""
+        fr = object.__new__(_Frame)
+        t = (ext.index.asi8 // 1_000_000_000).astype(np.int64)
+        fr.t = np.concatenate([self.t, t])
+        fr.o, fr.h, fr.l, fr.c = (np.concatenate([a, ext[k].to_numpy(np.float64)]) for a, k in
+                                  ((self.o, "Open"), (self.h, "High"), (self.l, "Low"), (self.c, "Close")))
+        vol = ext["Volume"].to_numpy(np.float64) if "Volume" in ext.columns else np.zeros(len(ext))
+        fr.v = np.concatenate([self.v, vol])
+        fr.pre_clean_until, fr.stamp, fr.notes = self.pre_clean_until, self.stamp, None
+        fr.nbytes = sum(a.nbytes for a in (fr.t, fr.o, fr.h, fr.l, fr.c, fr.v))
+        fr.live_from = int(t[0]) if len(t) else None
+        return fr
 
 
 class PriceDataFeed:
     """priceData bars on demand, cached in memory and re-read when priceData's files change."""
 
-    name = "priceData (FTMO, BID)"
-
-    def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES):
+    def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES, live=None):
         self.root = Path(root) if root else pricedata.DEFAULT_ROOT
         self.cache_bytes = cache_bytes
         self._frames: OrderedDict = OrderedDict()
         self._m1_server: tuple | None = None          # (key, stamp, server-clock M1 frame), for building
         self._lock = threading.RLock()
         self._symbols = None
+        self.live = live                              # a priceData LiveSync, or None (clean bars only)
+        self._ext: dict = {}                          # (symbol, tf, pre_clean) -> ((base stamp, live stamp), frame)
+
+    @property
+    def name(self) -> str:
+        return "priceData (FTMO, BID)" + (" + live layer (FTMO terminal)" if self.live is not None else "")
 
     # ---------------------------------------------------------------- catalogue
     def _path(self, symbol: str, tf: str) -> Path:
@@ -126,6 +152,31 @@ class PriceDataFeed:
         return tuple((str(p), p.stat().st_mtime_ns) for p in paths if p.exists())
 
     def frame(self, symbol: str, tf: str, pre_clean: bool = False) -> _Frame:
+        """The clean frame (cached), with the live layer's bars after it when the feed is live."""
+        base = self._base_frame(symbol, tf, pre_clean)
+        if self.live is None or not len(base.t):
+            return base
+        symbol, tf = self._check(symbol, tf)
+        key = (symbol, tf, bool(pre_clean))
+        lp = pricedata.live_module(self.root).live_path(self.root, symbol)
+        stamp = (base.stamp, lp.stat().st_mtime_ns if lp.exists() else 0)
+        with self._lock:
+            hit = self._ext.get(key)
+            if hit is not None and hit[0] == stamp:
+                return hit[1]
+            after = sources.utc_to_ftmo_server(pd.DatetimeIndex([_ts(base.t[-1])]))[0]
+            ext = pricedata.live_extension(symbol, tf, after, self.root) if stamp[1] else None
+            if ext is None or ext.empty:
+                fr = base
+            else:
+                ext = ext.copy()
+                ext.index = pd.DatetimeIndex(sources.ftmo_server_to_utc(ext.index), name=ext.index.name)
+                ext = ext[ext.index > _ts(base.t[-1])]
+                fr = base.extended(ext) if len(ext) else base
+            self._ext[key] = (stamp, fr)
+            return fr
+
+    def _base_frame(self, symbol: str, tf: str, pre_clean: bool = False) -> _Frame:
         symbol, tf = self._check(symbol, tf)
         key = (symbol, tf, bool(pre_clean))
         with self._lock:
@@ -239,9 +290,24 @@ class PriceDataFeed:
         return (pd.DatetimeIndex(utc).asi8 // 1_000_000_000).tolist()
 
     def notes(self, symbol: str, tf: str, *, pre_clean: bool = False, check: bool = True) -> list:
-        """The data notes for one chart: priceData's verdict and ChartLab's own M1 check of the whole frame."""
+        """The data notes for one chart: priceData's verdict and ChartLab's own M1 check of the whole frame (+ the
+        live layer, when the feed is live)."""
         symbol, tf = self._check(symbol, tf)
-        fr = self.frame(symbol, tf, pre_clean)
+        out = self._clean_notes(symbol, tf, pre_clean=pre_clean, check=check)
+        if self.live is not None:
+            fr = self.frame(symbol, tf, pre_clean)
+            st = self.live_status() or {}
+            when = (pd.Timestamp(fr.live_from, unit="s").strftime("%Y-%m-%d %H:%M UTC") if fr.live_from is not None
+                    else "-")
+            out = out + [{"level": "warn", "text": (
+                f"{symbol} {tf}: LIVE layer from {when} - the FTMO terminal's closed bars after priceData's last "
+                f"refresh, integrity-checked by priceData (state: {st.get('state', '?')}, integrity "
+                f"{st.get('integrity', '?')}), handed over to the verified data by the next refresh. Display and "
+                "alerts only, never a tested or quoted number.")}]
+        return out
+
+    def _clean_notes(self, symbol: str, tf: str, *, pre_clean: bool = False, check: bool = True) -> list:
+        fr = self._base_frame(symbol, tf, pre_clean)
         if fr.notes is not None and (fr.notes[0] or not check):
             return fr.notes[1]
         notes = []
@@ -286,3 +352,90 @@ class PriceDataFeed:
                 "slippage_pip_per_fill": cm.get("slippage_pip_per_fill", 0.0),
                 "all_in_pips": {str(k): pkg.all_in_pips(sym, px, k) for k in (0, 1, 2)},
                 "source": "priceData COST_MODELS (docs/COSTS.md)"}
+
+    # ---------------------------------------------------------------- live
+    def live_status(self) -> dict | None:
+        """The live layer's status (state live / down / stale / stopped, integrity, server time), None when not live."""
+        if self.live is None:
+            return None
+        st = dict(self.live.status)
+        st["terminal"] = dict(getattr(self.live.term, "info", {}) or {})
+        return st
+
+    def tick(self, symbol: str) -> dict | None:
+        """The terminal's newest bid / ask for ``symbol`` (``t`` = UTC seconds), None when not live."""
+        if self.live is None:
+            return None
+        sym = self.symbol_info(symbol)["symbol"]
+        tk = self.live.tick(sym)
+        if not tk:
+            return None
+        t = sources.ftmo_server_to_utc(pd.DatetimeIndex([pd.Timestamp(tk["time"], unit="s")]))[0]
+        return {"t": _sec(t), "bid": tk["bid"], "ask": tk["ask"]}
+
+    def forming(self, symbol: str, tf: str) -> dict | None:
+        """The ``tf`` bar still forming: the frame's complete M1 bars in its bin folded with the terminal's forming
+        minute (open of the first, highest high, lowest low, the forming close, summed volume). UTC seconds; None when
+        the feed is not live or nothing is forming."""
+        if self.live is None:
+            return None
+        symbol, tf = self._check(symbol, tf)
+        f = self.live.forming_bar(symbol)
+        if not f:
+            return None
+        server = pd.DatetimeIndex([pd.Timestamp(int(f["time"]), unit="s")])
+        m1_t = _sec(sources.ftmo_server_to_utc(server)[0])
+        bin_t = int(self._bin_open(server, tf)[0])
+        o, h, l, c, v = f["open"], f["high"], f["low"], f["close"], float(f.get("volume") or 0)
+        if tf != "M1":
+            m1 = self.frame(symbol, "M1")
+            a, b = int(np.searchsorted(m1.t, bin_t, side="left")), int(np.searchsorted(m1.t, m1_t, side="left"))
+            if b > a:
+                o, h, l = float(m1.o[a]), max(h, float(m1.h[a:b].max())), min(l, float(m1.l[a:b].min()))
+                v += float(m1.v[a:b].sum())
+        out = {"t": bin_t, "o": o, "h": h, "l": l, "c": c, "v": v, "m1_t": m1_t}
+        if tf == "M1" and f.get("prev_time") is not None:      # the closed bar before it, as the sync knew it
+            out["prev_t"] = _sec(sources.ftmo_server_to_utc(pd.DatetimeIndex([pd.Timestamp(int(f["prev_time"]),
+                                                                                           unit="s")]))[0])
+            out["prev_c"] = float(f["prev_close"])
+        return out
+
+    def quotes(self, symbols=None) -> dict:
+        """The watchlist: per symbol ``{c, p, t, live}`` = the last price against the close of the complete D1 bar
+        before it. Live: ``c`` = the forming minute's close (BID) and ``p`` = the last complete D1 close before that
+        minute's day; otherwise (or nothing forming) the last two complete D1 closes. Reads only the D1 frames."""
+        out = {}
+        for s in symbols or [x["symbol"] for x in self.symbols()]:
+            try:
+                d1 = self.frame(s, "D1")
+            except (KeyError, ValueError, FileNotFoundError):
+                continue
+            f = self.live.forming_bar(s) if self.live is not None else None
+            if f:
+                server = pd.DatetimeIndex([pd.Timestamp(int(f["time"]), unit="s")])
+                day = int(self._bin_open(server, "D1")[0])
+                i = int(np.searchsorted(d1.t, day, side="left"))
+                if i > 0:
+                    out[s] = {"c": float(f["close"]), "p": float(d1.c[i - 1]), "t": int(d1.t[i - 1]), "live": True}
+                    continue
+            if len(d1.t) >= 2:
+                out[s] = {"c": float(d1.c[-1]), "p": float(d1.c[-2]), "t": int(d1.t[-1]), "live": False}
+        return out
+
+    def live_bars(self, symbol: str, tf: str, after=None, limit: int = 500) -> dict:
+        """For the page's live loop: the complete bars opening after ``after`` (UTC seconds), the bar forming, the
+        tick and the live status."""
+        symbol, tf = self._check(symbol, tf)
+        out = {"live": self.live is not None, "symbol": symbol, "tf": tf, "status": self.live_status()}
+        if self.live is None:
+            return out
+        fr = self.frame(symbol, tf)
+        a = int(np.searchsorted(fr.t, int(after), side="right")) if after is not None else max(0, len(fr.t) - 1)
+        b = min(len(fr.t), a + int(limit))
+        out.update(self._pack(fr, a, b))
+        out["more"] = b < len(fr.t)
+        out["last"] = int(fr.t[-1]) if len(fr.t) else None
+        out["live_from"] = fr.live_from
+        out["forming"] = self.forming(symbol, tf)
+        out["tick"] = self.tick(symbol)
+        return out

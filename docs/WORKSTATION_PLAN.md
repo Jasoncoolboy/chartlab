@@ -1,4 +1,4 @@
-# ChartLab Workstation: plan and status (approved 2026-12-02; P1-P4 built in v0.5.0, round 2 in v0.6.0)
+# ChartLab Workstation: plan and status (approved 2026-12-02; P1-P4 built in v0.5.0, round 2 in v0.6.0, live in v0.7.0)
 
 Written 2026-12-02 from the owner's request: "go through temp.txt and see if there is anything you can learn or
 enhance on our chartlab tool. Goal: an advanced charting tool that replaces TradingView. Data source: the existing
@@ -171,5 +171,33 @@ to the interface looks ... grids and indicators and maybe even drawings can be t
 **Limits and owner questions.** Alerts fire when priceData has the bar: nothing refreshes priceData on a schedule
 (`update_data.py` needs the MT5 terminal closed), so an alert is as late as the last refresh. Real time needs a live
 feed (e.g. the MetaTrader5 package against the running terminal), which the priceData-only rule does not allow
-without the owner's go. Practice uses priceData's default spread (`COST_MODELS`, which priceData recommends), not
+without the owner's go (given 2026-12-03, built in v0.7.0: §9). Practice uses priceData's default spread (`COST_MODELS`, which priceData recommends), not
 the per-year era estimate.
+
+## 9. Round 3 = v0.7.0: live feed for the alerts (2026-12-04)
+
+Owner, 2026-12-03 / 04, answering the plan's four questions:
+* the running FTMO terminal may extend priceData;
+* "isnt there any way to sync it accordingly rather than when refresh it replaces? wouldnt it cost memory and
+  unnecessary room for error?";
+* the reader: "keep in pricedata only please";
+* the refresh: "keep it as it is currently";
+* the trigger: "intrabar as it touches";
+* then: "make sure check code and test for integrity of data and no synthetic and mishaps".
+
+| layer | built | proven by |
+|---|---|---|
+| L0 spike | MetaTrader5 package on the running terminal | 32 readable symbols x 3 days = `data/clean` exactly; server clock |
+| L1 priceData | `price_data/live.py` `LiveSync`: closed M1 written once to `data/live` after the clean end; bar checks (reject / flag), re-reads, native M5 / H1 vs live M1, the attach probe, the hand-over after a refresh, one writer; `load(include_live=True)` | priceData `tests/test_live.py` 18 with planted defects; real runs: probes 47,520 minutes equal, 5,906 bars, 0 rejected; `docs/LIVE.md` |
+| L2 feed + alerts | the live splice, `forming`, `/api/live`, `/api/quotes`; touch / close trigger, `touch_bar`, arming, feed health, 1 s engine | `test_live_feed.py`: live frames = native bars M1..MN; touch timing vs an independent walk + a planted look-ahead; arming + a planted control |
+| L3 page | the live loop (forming bar in place, completed bars appended), LIVE badge, trigger choice, live watchlist | page test in headless Edge on a growing live layer; a real run with screenshots looked at |
+
+**What the real run found:** an alert made mid-minute fired on that minute's earlier low (since = the minute). Fixed
+by arming (README, CHANGELOG 0.7.0).
+
+**Limits:**
+* Live bars are display and alerts only.
+* While the terminal stays open the 06:30 refresh aborts, so the clean data does not move and the live layer grows
+  (about 2 MB a month a symbol). Closing the terminal now and then lets the refresh verify and hand over (owner question).
+* A touch inside the arming minute can be missed (by design: never a false fire).
+* The page polls once a second (no push).

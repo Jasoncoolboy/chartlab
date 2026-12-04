@@ -422,7 +422,7 @@ def cmd_rows(args):
 
 def cmd_serve(args):
     from . import server
-    server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open)
+    server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open, live=args.live)
 
 
 def main(argv=None):
@@ -567,6 +567,10 @@ def main(argv=None):
     p.add_argument("--workspace", default=None, help="folder for drawings, layouts, setups and exports "
                                                      "(default chartlab/workspace, git-ignored)")
     p.add_argument("--open", action="store_true", help="open the page in the default browser")
+    p.add_argument("--live", action="store_true",
+                   help="live mode: run priceData's live layer on the RUNNING FTMO terminal (never starts one); "
+                        "charts follow the forming bar, alerts fire intrabar as price touches. Display and alerts "
+                        "only - never a tested or quoted number")
     p.set_defaults(func=cmd_serve)
 
     args = parser.parse_args(argv)

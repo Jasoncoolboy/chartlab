@@ -82,6 +82,7 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 .badge{cursor:pointer;padding:0 8px;border-radius:9px;border:1px solid var(--border);line-height:17px}
 .badge.ok{color:var(--up)}
 .badge.warn{color:var(--warn);border-color:rgba(245,166,35,.55)}
+.legend .lv{color:var(--up);font-weight:600}
 #pop{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.5);padding:4px 0;max-height:70vh;overflow:auto;min-width:160px}
 #pop .it{padding:5px 14px;cursor:pointer;white-space:nowrap;display:flex;gap:10px;align-items:center}
 #pop .it:hover{background:var(--panel2)}
