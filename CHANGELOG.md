@@ -7,6 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
+### Added
+
+- **Desktop launcher.** Owner, 2026-12-04: "a shortcut to desktop for warning me if ftmo not open and to open it
+  before run the script which will run the chartlab and then after run successful open a tab in edge".
+  - Files: `scripts/ChartLab.ps1` and `scripts/make_shortcut.ps1`, which puts **ChartLab** on the desktop (icon
+    `assets/chartlab.ico`).
+  - ChartLab already running: only a new Edge tab opens.
+  - FTMO terminal not open: a warning on top of every window. **Yes** opens the terminal. **No** starts ChartLab
+    anyway, and live starts by itself once the terminal is open. **Cancel** stops.
+  - ChartLab runs `serve --live` in a minimized window, "ChartLab live"; closing it stops ChartLab.
+  - The page opens in Edge once the server answers. Otherwise a popup says why.
+  - Log: `workspace/launcher.log`.
+- **The FTMO terminal closing mid-run.** Owner: "pop up for me to open up and run accordingly without any
+  interruption".
+  - `terminal.py` shows a popup on top of every window, once per close: "ChartLab - FTMO terminal closed".
+    - **Yes** opens the terminal through explorer.exe, so the terminal outlives ChartLab.
+    - The popup closes itself when the terminal is back.
+    - `serve --no-popup` turns it off.
+  - The page shows a banner with an **Open FTMO terminal** button (`POST /api/terminal/open`, same-origin JSON).
+  - ChartLab keeps running. priceData's live layer:
+    - re-attaches within seconds;
+    - catches up the missed minutes once two reads agree;
+    - fills minutes the terminal downloads late;
+    - replaces revised ones.
+  - The page reloads a chart whose symbol changed behind its newest bar (`rev`).
+  - The alert engine checks bars inserted or revised behind its cursor and marks those messages **LATE**.
+  - The "live feed DOWN" message says to open the terminal.
+- **Drawings and layout are never lost silently.** Owner: "auto save of the drawings", "haven't saved chart drawings
+  or changes before closing the tab".
+  - Every change is kept in this browser at once (localStorage) until the server confirms it.
+  - A failed save is retried after 2, 5 and 10 s. The status-bar badge shows **✓ Saved / Saving… / ⚠ Not saved**;
+    click it to retry.
+  - The page saves when the tab is hidden or closed (keepalive). Closing a tab with an unsaved change asks first.
+  - A change the server never got comes back when the page opens again in the same window, and is saved. If the file
+    changed meanwhile, the conflict banner offers the choice.
+  - Practice journals are covered too.
+- **Favourite tools bar.** Owner: "essential drawings", "favourite feature to only show which drawings i
+  favourited".
+  - A floating, draggable bar of favourite tools. It starts with the essentials: trend line, horizontal line,
+    horizontal ray, vertical line, rectangle, fib retracement, long / short position, text and price range.
+  - A ☆ / ★ in every tool menu adds or removes a tool.
+  - The ★ button in the tool strip shows or hides the bar. Right-click it for the list or "Back to the essentials".
+  - Kept in `layout.json` (`favTools`).
+  - New keys: **Alt+T** trend line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical line,
+    **Alt+F** fib retracement, **Alt+Shift+R** rectangle. Alt+R still resets the chart.
+
+### Fixed (found by the real close / reopen run, 2026-12-04)
+
+- **`/api/live` did not answer for more than 5 s** while priceData's live layer attached to the terminal that was
+  starting: the attach held its lock. The attach now runs without the lock (priceData, with a test that fails on the
+  old code).
+- **A bar revised behind the alert cursor was never re-checked.** After the reopen, 19 crosses' 17:34 server minute
+  (the one the terminal closed in) first came back without its last ~20 s, and was revised a minute later. A touch in
+  those seconds would have been missed. Revised bars are now checked like inserted ones (marked LATE), and a bar that
+  already fired never fires again; there is a planted control.
+- **Closing ChartLab's window could block the next start.** The killed writer leaves its lock, and Windows may give
+  its pid to another process. priceData now takes such a lock over.
+
+### Tests
+
+- `tests/test_live_resume.py`:
+  - the popup;
+  - opening the terminal and its API;
+  - change times in UTC;
+  - alerts on inserted and on revised bars, each with a planted control;
+  - the page banner and the reload, also with a planted control.
+- `tests/test_saves_favourites.py`, in headless Edge on real EURUSD:
+  - a failed save is kept, the tab asks before closing, and the retry lands in the file;
+  - the restore and the conflict "Keep mine";
+  - favourites kept in `layout.json` across a reload, the bar arms its tools, and the Alt keys.
+- The launcher's Cancel / No / already-running branches, and its real dialog under Windows PowerShell 5.1.
+- Suite: 277 tests.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

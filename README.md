@@ -92,12 +92,22 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.7.0)
+## Workstation: a local TradingView-style desk (v0.8.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
 python run.py serve --live --open   # + live mode: the running FTMO terminal, charts and alerts in real time
 ```
+
+**Desktop shortcut (v0.8.0).** The desktop shortcut **ChartLab** runs `scripts\ChartLab.ps1`. Make the shortcut once
+with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_shortcut.ps1`. The launcher:
+- opens a new Edge tab if ChartLab already runs;
+- warns when the FTMO terminal is not open. **Yes** opens it, **No** starts anyway (live starts by itself once the
+  terminal is open), **Cancel** stops;
+- starts `serve --live` in a minimized window, "ChartLab live" (close it to stop ChartLab);
+- opens the page in Edge once it answers, or shows a popup with the reason.
+
+Log: `workspace/launcher.log`. Switches for tests: `-Port`, `-Workspace`, `-Answer Yes|No|Cancel`, `-NoBrowser`.
 
 A local server charts **any of priceData's 33 symbols on any of 21 timeframes on demand**, and the page talks only to
 it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
@@ -118,18 +128,23 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Practice trades** | in replay, **Trade** tab or **Shift+B / Shift+S**: market, limit or stop orders with a stop (required, its R; empty = 2 × ATR14 in pips) and an optional target, in pips or prices; break-even, close, cancel. An order acts from the next M1 bar (the one opening at the cursor); fills and exits are walked on priceData's M1 BID bars with **priceData's FTMO costs**: the spread once (a long buys the ask, a short's stop and target trigger on the ask), commission on both deals at the fill price, slippage per market fill (stops and market orders), a stop wins a bar that holds both. Net R, win rate, PF and drawdown in the tab; the journal is saved in `workspace/practice/`. Going back in time saves the session and starts a new one (a trade cannot be taken twice). Page test: a trade's fill, exit and net R equal an independent re-walk of priceData M1. |
 | **Alerts** | 🔔 **Alert**, right-click > Add alert, or a drawing's alert (right-click with a line, ray or rectangle selected): crossing, crossing up / down, at or above / below, a bar closing above / below (M1..H12, D1), entering / exiting a zone; once or every time with a cool-down; an expiry; a message. A trend-line alert follows the line in TIME (the dashed orange path on the chart; across a weekend it bends away from the drawn line, which is straight in bars), and moves with its drawing. Checked by the server (`alerts.py`) on priceData M1 BID bars, so it works with the page closed: with `--live` every second and intrabar (see **Live mode**); without it every 15 s, firing when **priceData gets the bar** (`update_data.py`). Only bars opening after an alert is made count. Sent to this page (notification + sound), **Telegram** (a bot token + chat id; *Find my chat id*), **e-mail** (SMTP, e.g. a Gmail app password) or a **webhook** (JSON, Discord, Slack, ntfy); *Send test* on each. Settings in `workspace/alerts/config.json` (git-ignored) or the environment (`CHARTLAB_TELEGRAM_TOKEN`, `CHARTLAB_TELEGRAM_CHAT_ID`, `CHARTLAB_SMTP_PASSWORD`); the page never gets the token or password back. Fired alerts: `workspace/alerts/events.jsonl`. |
 | **Live mode** | `python run.py serve --live` (v0.7.0): the server runs priceData's live layer (`price_data/live.py`, the one reader of the owner's RUNNING FTMO terminal; it never starts one, and there is one writer per priceData folder, so do not also run priceData's `scripts/live_sync.py`). Every chart showing the newest bars follows it: the bar still forming is drawn and updated about every second, bars that complete are appended (`/api/live`), the watchlist shows the live BID against the last day's close (`/api/quotes`), and a **● LIVE** badge in the status bar shows the layer's state (down, stale or an integrity warning in its tooltip). Alerts are checked every second and fire **intrabar, as price touches** (the default; *when the M1 bar closes* in the dialog), once per bar. An alert is **armed** when it is created, resumed or moved: on that minute only price seen after arming counts, so it never fires on a touch from before it existed (found on the first real run). The live feed going down or coming back for a minute sends one message on the active alerts' channels. Live bars are for display and alerts only, never a tested or quoted number. Without `--live` nothing changes. |
+| **Terminal closed** (v0.8.0) | when the FTMO terminal closes while ChartLab runs live, ChartLab keeps running. A popup on top of every window asks to open it again (Yes), once per close, and closes itself when the terminal is back. The page shows a banner with an **Open FTMO terminal** button. The live layer re-attaches within seconds of the terminal being back and catches up the minutes missed meanwhile once two reads agree. For 10 minutes it fills any minute the terminal downloads late and replaces revised ones. Charts whose bars changed reload; alerts check those bars and say **LATE** in the message. `--no-popup` turns the popup off. |
+| **Saving** (v0.8.0) | drawings, the layout and practice journals save themselves. Every change is also kept in this browser at once, until the server confirms it. A failed save is retried by itself (2, 5, 10 s). The status-bar badge shows **✓ Saved / Saving… / ⚠ Not saved**; click it to retry. The page saves when the tab is hidden or closed. Closing a tab that still holds an unsaved change asks first. A change the server never got (a tab closed mid-save, the server stopped) comes back when the page opens again in the same window, and is saved. If the file changed meanwhile, the banner below offers the choice. |
+| **Favourite tools** (v0.8.0) | a floating bar (drag it by its grip) with only your favourite tools. It starts with the essentials: trend line, horizontal line, horizontal ray, vertical line, rectangle, fib retracement, long / short position, text and price range. The ☆ / ★ beside every tool in the tool menus adds or removes it. The ★ button in the tool strip shows or hides the bar; right-click it for the list or "Back to the essentials". Kept in `layout.json` (`favTools`). |
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
 | **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
 | **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
 
 Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del** remove the selected drawing · **Ctrl+Z / Ctrl+Y**
 · **/** indicators · **Shift+R** replay · **Space** play / pause · **Shift+→** step · **Shift+B / Shift+S** practice buy / sell
-· **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups · **← →** pan · **+ −** zoom.
+· **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups · **← →** pan · **+ −** zoom · tools: **Alt+T** trend
+line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical line, **Alt+F** fib retracement,
+**Alt+Shift+R** rectangle.
 
 API (JSON, times in UTC epoch seconds): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1]`,
 `/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
 `GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
-/api/alerts`, `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
+/api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
 revision it was loaded at): a stale one gets 409 with the saved drawings. The workspace
 folder (`--workspace`, default `chartlab/workspace`) is git-ignored. Libraries: lightweight-charts 5.3.0 and
@@ -370,7 +385,9 @@ chartlab/
 ├── chart.py            # stdlib-only generator: spec -> HTML  (the copyable unit)
 ├── server.py           # the workstation's local server (`python run.py serve [--live]`)
 ├── feeds.py            # PriceDataFeed: bars, built timeframes, paging, replay bins, notes, costs, live splice
-├── alerts.py           # alert store + engine (touch / close, arming, feed health) + Telegram / e-mail / webhook
+├── alerts.py           # alert store + engine (touch / close, arming, feed health, late bars) + Telegram / e-mail / webhook
+├── terminal.py         # the FTMO terminal: is it open, open it, the popup when it closes mid-run
+├── scripts/            # ChartLab.ps1 (the desktop launcher), make_shortcut.ps1
 ├── assets/
 │   ├── viewer.html                 # TradingView-style viewer template (static pages)
 │   ├── lightweight-charts...js     # vendored charting library (v4.2.0, static pages)
@@ -393,6 +410,8 @@ chartlab/
 │   ├── test_workstation_page.py    # the workstation in headless Edge: replay cut test, drawings, setups, export
 │   ├── test_alerts.py              # alert rules, engine vs brute force on real bars, fake senders
 │   ├── test_live_feed.py           # live mode: splice = native bars, forming bar, touch timing + arming, page
+│   ├── test_live_resume.py         # terminal closed / back: popup, open, late bars for alerts, page banner + reload
+│   ├── test_saves_favourites.py    # the page: failed save kept + retried, restore, leave warning, favourite tools, keys
 │   ├── workstation_core.test.js    # node: indicators causal (planted leak caught), replay folding
 │   ├── cdp.py                      # minimal headless-Edge driver (DevTools protocol)
 │   └── test_engine.py              # legacy engine: swap at 00:00 FTMO server, Wed->Thu x3
@@ -448,7 +467,22 @@ at one). About 10 s. `test_workstation_server.py` runs the feed and the server i
 `test_workstation_page.py` drives the workstation in headless Edge through the real server (needs Edge and the
 `websockets` package) and runs `workstation_core.test.js` and an indicator parity check with node; about 80 s.
 `test_alerts.py` checks the alert rules, the engine against a brute-force walk on real bars and the senders against
-local fakes (no real message is sent). `test_live_feed.py` checks live mode on real EURUSD cut 4.5 days before its end (the live frames equal priceData's native bars M1..MN bar for bar), the forming bar, touch-alert timing against an independent walk with a planted look-ahead it must catch, arming with a planted control, feed health, and the page following a growing live layer in headless Edge. The whole suite (260 tests) takes about 4 minutes.
+local fakes (no real message is sent). `test_live_feed.py` checks live mode on real EURUSD cut 4.5 days before its end (the live frames equal priceData's native bars M1..MN bar for bar), the forming bar, touch-alert timing against an independent walk with a planted look-ahead it must catch, arming with a planted control, feed health, and the page following a growing live layer in headless Edge.
+
+`test_live_resume.py` covers the terminal closing and coming back:
+- the popup: once per close, dismissed when the terminal is back;
+- opening the terminal, and its API's 200 / 415 / 403 / 400 answers;
+- the change log's times in UTC;
+- alerts on inserted and on revised bars. They fire LATE where an independent walk says, never twice; planted
+  controls without the change log miss them;
+- the page banner, and the reload with a planted stale chart.
+
+`test_saves_favourites.py` covers the page in headless Edge on real EURUSD:
+- a failed save is kept in the browser, the tab asks before closing, and the retry lands in the file;
+- a change the server never got comes back, and the conflict banner's "Keep mine" saves it;
+- favourite tools are kept across a reload, the bar arms its tools, and the Alt keys work.
+
+The whole suite (277 tests) takes about 7 minutes.
 
 ## Documentation
 

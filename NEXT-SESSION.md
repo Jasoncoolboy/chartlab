@@ -3,6 +3,53 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
+## START HERE: v0.8.0 = round 4: launcher, terminal closed, safe saves, favourites (2026-12-04), DONE
+
+**Owner (2026-12-04):**
+* "create a script ... a shortcut to desktop for warning me if ftmo not open and to open it before run the script
+  which will run the chartlab and then after run successful open a tab in edge for the chart page";
+* "if ftmo closes mid way while running the chartlab, ... pop up for me to open up and run accordingly without any
+  interruption";
+* "auto save of the drawings", "essential drawings", "favourite feature to only show which drawings i favourited",
+  "haven't saved chart drawings or changes before closing the tab, can you check, plan and improve".
+
+Answers: the plan as a whole; favourites = a favourite TOOLS bar; one real close / reopen of the FTMO terminal
+allowed for the test.
+
+**Done** (details: README, CHANGELOG 0.8.0, `docs/WORKSTATION_PLAN.md` §10, priceData `docs/LIVE.md`):
+- [x] Desktop shortcut **ChartLab** (`C:\Users\james.handery\Desktop\ChartLab.lnk`) -> `scripts\ChartLab.ps1`:
+  - checks the terminal; Yes / No / Cancel;
+  - `serve --live` in a minimized "ChartLab live" window;
+  - opens Edge once the page answers.
+  Made by `scripts\make_shortcut.ps1`. Tested on port 8799 with a scratch workspace: the Cancel, No and
+  already-running branches, and the real PowerShell 5.1 dialog (found on top of all windows, read, cancelled).
+- [x] The terminal closing mid-run:
+  - `terminal.py` popup (Yes opens the terminal through explorer.exe; it closes itself when the terminal is back);
+  - the page banner with **Open FTMO terminal** (`POST /api/terminal/open`);
+  - priceData re-attaches within seconds, then settle + repair + revise;
+  - the page reloads on `rev`;
+  - alerts check inserted AND revised bars behind their cursor (LATE).
+- [x] Saves: a browser backup until confirmed, retry, flush on hide / close, the leave warning, restore, the
+  ✓ Saved / Saving… / ⚠ Not saved badge.
+- [x] Favourite tools bar (the 10 essentials to start, stars in the tool menus, `layout.json` favTools); Alt+T / H /
+  J / V / F, Alt+Shift+R.
+- [x] Tests:
+  - `tests/test_live_resume.py` 14 and `tests/test_saves_favourites.py` 3, with planted controls;
+  - suite 277 OK (about 7 min);
+  - priceData `tests/test_live.py` 27, its suite 64.
+- [x] Real close / reopen run (account 1515290012, port 8799, scratch workspace):
+  - closed: `terminal_open` false at +5.4 s, popup up, banner shown;
+  - reopened from the banner button: process at +0.8 s, popup gone, live again, badge "● LIVE";
+  - 396 minutes over 33 symbols around the outage: 0 missing / extra / different.
+  It FOUND three mishaps, all fixed with tests:
+  1. `/api/live` hung > 5 s during the attach (priceData lock);
+  2. revised bars were not re-checked by alerts (19 crosses' close minute came back short);
+  3. a killed writer's lock with a reused pid would block the next start.
+
+**For the owner:**
+* Double-click **ChartLab** on the desktop. To stop ChartLab, close the "ChartLab live" window on the taskbar.
+* If the FTMO terminal closes, answer the popup or use the page's button; nothing else is needed.
+
 ## State (2026-12-04): v0.7.0 = live mode (round 3), DONE
 
 **Owner (2026-12-03 / 04):**

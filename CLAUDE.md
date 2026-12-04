@@ -19,6 +19,14 @@ intrabar as price touches (armed at creation: never on a pre-creation touch), fe
 are display and alerts only, never a tested or quoted number. Without `--live`, alerts fire when priceData gets the
 bar. Tests never send a real message; a real run uses a scratch `--workspace` so the owner's channels stay silent.
 Never hand an MSYS `/c/...` path to Python or a native program (it made a stray `C:\c\`, 2026-12-02).
+v0.8.0 (2026-12-04, round 4):
+- the desktop shortcut **ChartLab** runs `scripts\ChartLab.ps1`: it checks the terminal, runs `serve --live` in a
+  minimized window and opens Edge;
+- the FTMO terminal closing mid-run brings a popup (`terminal.py`) and a page banner with an "Open FTMO terminal"
+  button; the live layer resumes by itself, and late or revised bars reload charts and are checked by alerts (LATE);
+- saves are kept in the browser until the server confirms them (badge, retry, leave warning, restore);
+- a favourite tools bar and Alt tool keys.
+Never run the launcher or `serve --live` on the owner's port 8765 or workspace in a test.
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

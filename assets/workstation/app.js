@@ -28,7 +28,7 @@
   var LEVEL_MAX_TF = { D1: 4 * 3600, W1: 86400, MN: 7 * 86400 };     // a level shows on timeframes up to this
   var SHOW = [["grid", "Grid"], ["drawings", "Drawings"], ["indicators", "Indicators"], ["sessions", "Session boxes"],
     ["levels", "Previous day / week / month high-low"], ["alerts", "Alert lines"], ["trades", "Practice trades"],
-    ["setups", "Setup overlay"], ["watermark", "Watermark"], ["legend", "Legend (OHLC, indicators)"]];
+    ["setups", "Setup overlay"], ["watermark", "Watermark"], ["legend", "Legend (OHLC, indicators)"], ["favbar", "Favourite tools bar"]];
   var QUICK = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"];
   var PAL = ["#2962ff", "#f7a21b", "#e91e63", "#00bcd4", "#9c27b0", "#8bc34a", "#ff5722", "#795548"];
   var STYLES = ["candles", "bars", "hollow", "heikin", "line", "area"];
@@ -93,7 +93,7 @@
   }
   function showDefaults() {
     return { grid: true, drawings: true, indicators: true, sessions: false, levels: false, alerts: true, trades: true,
-      setups: true, watermark: true, legend: true };
+      setups: true, watermark: true, legend: true, favbar: true };
   }
   function theme() { return THEMES[S.look.theme] || THEMES.dark; }
   function hexA(hex, a) {
@@ -117,7 +117,10 @@
       });
     });
   }
-  function put(path, body) { return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  function put(path, body, keepalive) {
+    var s = JSON.stringify(body);                     // keepalive (a closing tab) carries at most 64 KB
+    return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: s, keepalive: !!keepalive && s.length < 60000 });
+  }
   function post(path, body) { return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   function del(path) { return api(path, { method: "DELETE" }); }
   function toast(msg, warn) {
@@ -132,18 +135,157 @@
   function fmtP(v, sym) { return v == null || !isFinite(v) ? "—" : Number(v).toFixed(digitsOf(sym)); }
   function priceFormat(sym) { var d = digitsOf(sym); return { type: "price", precision: d, minMove: Math.pow(10, -d) }; }
   function isTyping(e) { var t = e.target; return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }
+  /** The layout: kept in this browser at once (the newer copy wins at the next start), written to the server 0.7 s
+   *  later; a write that fails is retried (SAVE). */
   function scheduleSave() {
+    if (cells.length) S.cells = cells.map(function (c) { return c.cfg; });
+    S.t = Date.now();
+    try { localStorage.setItem("chartlab.ws." + WIN, JSON.stringify(S)); } catch (e) { /* private mode */ }
+    saveState("layout", "pending");
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () {
-      S.cells = cells.map(function (c) { return c.cfg; });
-      var body = { windows: {} };
-      api("/api/layout").then(function (j) {
-        body = (j.layout && j.layout.windows) ? j.layout : body;
-        body.windows[WIN] = S;
-        return put("/api/layout", body);
-      }).catch(function (e) { toast("layout not saved: " + e.message, true); });
-      try { localStorage.setItem("chartlab.ws." + WIN, JSON.stringify(S)); } catch (e) { /* private mode */ }
-    }, 700);
+    saveTimer = setTimeout(function () { saveTimer = null; writeLayout(false); }, 700);
+  }
+  var LAYOUT_LAST = null;                          // the layout file as last read / written (all windows)
+  function writeLayout(keepalive) {
+    if (cells.length) S.cells = cells.map(function (c) { return c.cfg; });
+    var send = function (base) {
+      var body = (base && base.windows) ? base : { windows: {} };
+      body.windows[WIN] = S; body.favTools = FAV.slice();
+      return put("/api/layout", body, keepalive).then(function () { LAYOUT_LAST = body; saveState("layout", "ok"); });
+    };
+    if (keepalive && !LAYOUT_LAST) return Promise.resolve();       // never overwrite other windows blind
+    SAVE.inflight++; paintSave();
+    return (keepalive ? send(LAYOUT_LAST) : api("/api/layout").then(function (j) { return send(j.layout); }))
+      .catch(function (e) { saveState("layout", "failed", "layout: " + saveWhy(e), function () { return writeLayout(false); }); })
+      .then(function () { SAVE.inflight--; paintSave(); });
+  }
+
+  // ------------------------------------------------------------------ saving (owner 2026-12-04: never lose a change)
+  // A drawing change is kept in this browser (localStorage) the moment it is made and stays there until the server
+  // has confirmed it. A save that fails is retried (after 2, 5, then every 10 s). A tab that closes or hides sends
+  // what is pending (keepalive) and asks before leaving when something could not be saved. Reopening the page
+  // restores a change the server never got. Status bar: ✓ Saved / Saving… / ⚠ Not saved (click: retry now).
+  var SAVE = { pending: {}, failed: {}, inflight: 0, retry: {}, retryT: null, tries: 0, restored: {} };
+  var BACKUP = "chartlab.ws.draw.";
+  function backupDrawings(sym, list, base) {
+    try { localStorage.setItem(BACKUP + sym, JSON.stringify({ drawings: list, base: base || "0", t: Date.now(), win: WIN })); } catch (e) { /* full / private */ }
+  }
+  function readBackup(sym) { try { return JSON.parse(localStorage.getItem(BACKUP + sym) || "null"); } catch (e) { return null; } }
+  function dropBackup(sym, upTo) {
+    var b = readBackup(sym);
+    if (b && (upTo == null || b.t <= upTo)) { try { localStorage.removeItem(BACKUP + sym); } catch (e) { /* private */ } }
+  }
+  function saveWhy(e) { return e && e.status ? e.message : "ChartLab is not running (the server did not answer)"; }
+  function saveState(key, state, why, retryFn) {
+    if (state === "pending") SAVE.pending[key] = true;
+    else if (state === "ok") {
+      delete SAVE.pending[key]; delete SAVE.failed[key]; delete SAVE.retry[key];
+      if (!Object.keys(SAVE.failed).length) SAVE.tries = 0;
+    } else if (state === "failed") {
+      delete SAVE.pending[key]; SAVE.failed[key] = why || "not saved";
+      if (retryFn) { SAVE.retry[key] = retryFn; scheduleRetry(); }
+    }
+    paintSave();
+  }
+  function scheduleRetry() {
+    if (SAVE.retryT || !Object.keys(SAVE.retry).length) return;
+    SAVE.retryT = setTimeout(retryNow, [2, 5, 10][Math.min(SAVE.tries, 2)] * 1000);
+  }
+  function retryNow() {
+    clearTimeout(SAVE.retryT); SAVE.retryT = null; SAVE.tries++;
+    var fns = SAVE.retry; SAVE.retry = {};
+    Object.keys(fns).forEach(function (k) { fns[k](); });
+  }
+  function unsavedCount() { return Object.keys(SAVE.failed).length; }
+  function paintSave() {
+    var b = $("stSave"); if (!b) return;
+    var nf = Object.keys(SAVE.failed), np = Object.keys(SAVE.pending).length + SAVE.inflight;
+    if (nf.length) {
+      b.className = "badge warn"; b.textContent = "⚠ Not saved";
+      b.title = nf.map(function (k) { return SAVE.failed[k]; }).join("\n") + "\nKept in this browser and retried by itself; click to retry now.";
+    } else if (np) { b.className = "badge"; b.textContent = "Saving…"; b.title = "Saving to workspace/ on this PC"; }
+    else { b.className = "badge ok"; b.textContent = "✓ Saved"; b.title = "Every drawing, layout and practice change is saved (workspace/ on this PC)"; }
+  }
+  /** Save a symbol's drawings again: through a chart that shows them, else from this browser's copy. */
+  function retrySym(sym) {
+    var c = cells.filter(function (x) { return x.drawSym === sym && !x.conflict; })[0];
+    if (c) return c.flushDrawings(true);
+    var b = readBackup(sym), key = "d:" + sym;
+    if (!b) { saveState(key, "ok"); return Promise.resolve(); }
+    SAVE.inflight++; paintSave();
+    return put("/api/drawings/" + sym, { drawings: b.drawings, base: b.base }).then(function (j) {
+      dropBackup(sym, b.t); saveState(key, "ok"); broadcast({ type: "drawings", symbol: sym, rev: j.rev });
+    }).catch(function (e) {
+      if (e.status === 409) saveState(key, "failed", sym + " drawings changed elsewhere meanwhile: open " + sym + " to choose (yours are kept in this browser)");
+      else saveState(key, "failed", sym + " drawings: " + saveWhy(e), function () { return retrySym(sym); });
+    }).then(function () { SAVE.inflight--; paintSave(); });
+  }
+  /** Before the tab closes or hides: send what is waiting (keepalive). */
+  function flushAll(keepalive) {
+    cells.forEach(function (c) { if (c.dTimer) c.flushDrawings(true, keepalive); });
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeLayout(keepalive); }
+    if (prSaveTimer) practiceSave(true, keepalive);
+  }
+
+  // ------------------------------------------------------------------ favourite tools (owner 2026-12-04)
+  var ESSENTIALS = ["trend-line", "horizontal-line", "horizontal-ray", "vertical-line", "rectangle", "fib-retracement",
+    "long-position", "short-position", "text", "price-range"];
+  var TOOL_KEYS = { "trend-line": "Alt+T", "horizontal-line": "Alt+H", "horizontal-ray": "Alt+J", "vertical-line": "Alt+V",
+    "fib-retracement": "Alt+F", "rectangle": "Alt+Shift+R" };
+  var TOOL_BY_CODE = { KeyT: "trend-line", KeyH: "horizontal-line", KeyJ: "horizontal-ray", KeyV: "vertical-line",
+    KeyF: "fib-retracement", "Shift+KeyR": "rectangle" };
+  var TOOL_ICON = { "trend-line": "╱", "ray": "↗", "extended-line": "⟷", "info-line": "ⓘ", "trend-angle": "∠",
+    "horizontal-line": "─", "horizontal-ray": "⟶", "vertical-line": "│", "cross-line": "┼", "parallel-channel": "▱",
+    "regression-trend": "≈", "flat-top-bottom": "⊓", "disjoint-channel": "⫽", "fib-retracement": "φ", "pitchfork": "Ψ",
+    "gann-box": "▦", "long-position": "▲", "short-position": "▼", "position-forecast": "⇢", "price-range": "⇕",
+    "date-range": "⇔", "date-and-price-range": "⤢", "rectangle": "▭", "rotated-rectangle": "◇", "circle": "○",
+    "ellipse": "⬭", "triangle": "△", "arc": "⌒", "curve": "∿", "path": "⤳", "polyline": "⌇", "arrow": "➚", "brush": "✎",
+    "highlighter": "▬", "text": "T", "note": "✉", "callout": "❝", "price-label": "$", "signpost": "⚐", "pin": "⌖",
+    "flag-mark": "⚑", "arrow-mark-up": "⬆", "arrow-mark-down": "⬇", "arrow-marker": "➤" };
+  function toolIcon(k) {
+    return TOOL_ICON[k] || (KIND_LABEL[k] || k).split(/[\s-]+/).map(function (w) { return w.charAt(0); }).join("").slice(0, 2).toUpperCase();
+  }
+  var FAV = ESSENTIALS.slice();
+  function isFav(k) { return FAV.indexOf(k) >= 0; }
+  function toggleFav(k) {
+    var i = FAV.indexOf(k); if (i >= 0) FAV.splice(i, 1); else FAV.push(k);
+    saveFav();
+    return isFav(k);
+  }
+  function saveFav() {
+    try { localStorage.setItem("chartlab.ws.favTools", JSON.stringify(FAV)); } catch (e) { /* private */ }
+    paintFavBar(); scheduleSave();
+  }
+  function paintFavBar() {
+    var b = $("favBar"); if (!b) return;
+    b.classList.toggle("hide", !S.show.favbar || !FAV.length);
+    b.innerHTML = "<span class='grip' title='Favourite tools - drag to move'>⋮⋮</span>" + FAV.filter(function (k) { return KIND_LABEL[k]; }).map(function (k) {
+      return "<button data-k='" + esc(k) + "' title='" + esc(KIND_LABEL[k] + (TOOL_KEYS[k] ? "  (" + TOOL_KEYS[k] + ")" : "")) + "'>" + esc(toolIcon(k)) + "</button>";
+    }).join("") + "<button class='x' title='Hide the favourites bar (★ in the tool strip or View shows it again)'>×</button>";
+    Array.prototype.forEach.call(b.querySelectorAll("button[data-k]"), function (x) {
+      x.onclick = function () { var c = activeCell(); arm(c && c.dm.tool() === x.dataset.k ? null : x.dataset.k); };
+    });
+    b.querySelector(".x").onclick = function () { toggleShow("favbar", false); };
+    var p = S.favPos; if (p) { b.style.left = p.x + "px"; b.style.top = p.y + "px"; }
+    b.querySelector(".grip").onmousedown = function (e) {
+      e.preventDefault();
+      var m = $("main").getBoundingClientRect(), r = b.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      var move = function (ev) {
+        var x = Math.max(0, Math.min(m.width - r.width, ev.clientX - m.left - dx)), y = Math.max(0, Math.min(m.height - r.height, ev.clientY - m.top - dy));
+        b.style.left = x + "px"; b.style.top = y + "px"; S.favPos = { x: Math.round(x), y: Math.round(y) };
+      };
+      var up = function () { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); scheduleSave(); };
+      document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+    };
+    var c = activeCell(); paintTools(c && c.dm ? c.dm.tool() : null);
+  }
+  function favMenu(btn) {
+    var r = btn.getBoundingClientRect();
+    popup(r.right + 4, r.top, FAV.map(function (k) {
+      return { label: KIND_LABEL[k] || k, hint: TOOL_KEYS[k], star: true, starRun: function () { return toggleFav(k); }, run: function () { arm(k); } };
+    }).concat([{ label: (S.show.favbar ? "Hide" : "Show") + " the favourites bar", run: function () { toggleShow("favbar"); } },
+      { label: "Back to the essentials", run: function () { FAV = ESSENTIALS.slice(); saveFav(); } }]),
+      "Favourite tools (★ in any tool menu adds one)");
   }
   function broadcast(msg) { if (bc) { msg.win = WIN; try { bc.postMessage(msg); } catch (e) { /* closed */ } } }
 
@@ -302,7 +444,7 @@
     this.setBusy(true); this.msgEl.classList.add("hide");
     return api(this.url(q)).then(function (j) {
       if (ver !== self.ver) return;
-      self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; self.liveForm = null;
+      self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; self.liveForm = null; self.liveRev = j.rev != null ? j.rev : null;
       self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built;
       self.total = j.total;
       self.series.applyOptions({ priceFormat: priceFormat(self.cfg.symbol) });
@@ -332,6 +474,10 @@
       (lastDone != null ? "&after=" + lastDone : "")).then(function (j) {
       LIVE.status = j.status;
       if (!j.live || ver !== self.ver || !self.isLive() || self.busy > 0 || self.paging) return;
+      if (j.rev != null && self.liveRev != null && j.rev !== self.liveRev) {     // bars changed behind the end: reload
+        self.liveRev = j.rev; self.load(null, self.visibleUtc()); return;
+      }
+      if (j.rev != null) self.liveRev = j.rev;
       self.liveApply(j);
     });
   };
@@ -584,29 +730,54 @@
       if (self.cfg.symbol !== sym) return;
       self.importDrawings(j.drawings); self.drawSym = sym; self.drawRev = j.rev; self.undo = [JSON.stringify(j.drawings)]; self.redo = [];
       self.hideBanner();
+      self.restoreBackup(j);
     }).catch(function (e) { toast("drawings: " + e.message, true); });
   };
   Cell.prototype.saveDrawings = function () {
     var self = this;
+    if (this.drawSym) { backupDrawings(this.drawSym, this.exportDrawings(), this.drawRev); saveState("d:" + this.drawSym, "pending"); }
     clearTimeout(this.dTimer);
     this.dTimer = setTimeout(function () { self.flushDrawings(); }, 400);
   };
   /** Save the drawings with the revision they were loaded at: if the file changed since (another window, another
    *  browser, a script), the server refuses with 409 and the banner offers keep mine / load theirs / merge. */
-  Cell.prototype.flushDrawings = function (force) {
+  Cell.prototype.flushDrawings = function (force, keepalive) {
     if (!this.dTimer && !force) return Promise.resolve();
     clearTimeout(this.dTimer); this.dTimer = null;
-    var self = this, sym = this.drawSym, list = this.exportDrawings();
+    var self = this, sym = this.drawSym, list = this.exportDrawings(), key = "d:" + sym, sent = Date.now();
     if (!sym || this.conflict) return Promise.resolve();
-    return put("/api/drawings/" + sym, { drawings: list, base: this.drawRev || "0" }).then(function (j) {
+    SAVE.inflight++; paintSave();
+    return put("/api/drawings/" + sym, { drawings: list, base: this.drawRev || "0" }, keepalive).then(function (j) {
       self.drawRev = j.rev;
+      dropBackup(sym, sent);
+      if (!self.dTimer) saveState(key, "ok");
       cells.forEach(function (c) { if (c !== self && c.drawSym === sym) { c.importDrawings(list); c.drawRev = j.rev; } });
       broadcast({ type: "drawings", symbol: sym, rev: j.rev });
       if (ALERTS.list.some(function (a) { return a.drawing && a.symbol === sym; })) refreshAlerts();   // the server moved them
     }).catch(function (e) {
-      if (e.status === 409 && e.body && e.body.conflict) self.showConflict(e.body);
-      else toast("drawings not saved: " + e.message, true);
-    });
+      if (e.status === 409 && e.body && e.body.conflict) {
+        self.showConflict(e.body);
+        saveState(key, "failed", sym + " drawings changed elsewhere: choose in the banner on the chart (yours are kept in this browser)");
+      } else saveState(key, "failed", sym + " drawings: " + saveWhy(e), function () { return retrySym(sym); });
+    }).then(function () { SAVE.inflight--; paintSave(); });
+  };
+  /** After loading a symbol's drawings: a change this window made that the server never got (the tab closed, the
+   *  server was down) comes back from this browser's copy and is saved; if the file changed meanwhile, the banner
+   *  lets the owner choose. */
+  Cell.prototype.restoreBackup = function (j) {
+    var self = this, sym = this.drawSym, b = readBackup(sym);
+    if (!b || b.win !== WIN || SAVE.restored[sym]) return;
+    if (cells.some(function (c) { return c !== self && c.drawSym === sym && (c.dTimer || SAVE.pending["d:" + sym]); })) return;
+    if (JSON.stringify(b.drawings) === JSON.stringify(j.drawings)) { dropBackup(sym); return; }
+    SAVE.restored[sym] = true;
+    this.importDrawings(b.drawings); this.pushUndo();
+    if (b.base === j.rev) {
+      this.flushDrawings(true);
+      toast("restored " + sym + " drawing changes that had not been saved (kept in this browser)");
+    } else {
+      this.showConflict({ symbol: sym, drawings: j.drawings, rev: j.rev });
+      saveState("d:" + sym, "failed", sym + " drawings: unsaved changes from this browser and a newer file - choose in the banner");
+    }
   };
   Cell.prototype.hideBanner = function () { this.conflict = null; this.banner.classList.add("hide"); this.banner.innerHTML = ""; };
   Cell.prototype.showConflict = function (body) {
@@ -621,6 +792,7 @@
         var a = b.dataset.a, list = a === "mine" ? mine : a === "theirs" ? theirs : mergeDrawings(theirs, mine);
         self.conflict = null; self.drawRev = body.rev; self.banner.classList.add("hide");
         self.importDrawings(list); self.pushUndo();
+        if (a === "theirs") { dropBackup(sym); saveState("d:" + sym, "ok"); }
         if (a !== "theirs") self.flushDrawings(true);
         else { cells.forEach(function (c) { if (c !== self && c.drawSym === sym) { c.importDrawings(list); c.drawRev = body.rev; } }); }
         toast(a === "mine" ? "kept your drawings" : a === "theirs" ? "loaded the other drawings" : "merged: " + list.length + " drawings");
@@ -1000,6 +1172,9 @@
     var mg = $("tools").querySelector("[data-act=magnet]");
     if (mg) { mg.title = "Magnet: " + S.magnet + " (click to change)"; mg.classList.toggle("on", S.magnet !== "off"); mg.textContent = S.magnet === "strong" ? "⌖" : "⊙"; }
     var kd = $("tools").querySelector("[data-act=keep]"); if (kd) kd.classList.toggle("on", !!S.keepDrawing);
+    var fv = $("tools").querySelector("[data-act=fav]"); if (fv) fv.classList.toggle("on", !!S.show.favbar);
+    var fb = $("favBar");
+    if (fb) Array.prototype.forEach.call(fb.querySelectorAll("button[data-k]"), function (x) { x.classList.toggle("on", x.dataset.k === kind); });
   }
   function arm(kind) {
     var c = activeCell(); if (!c) return;
@@ -1016,6 +1191,8 @@
       b.querySelector(".more").onclick = function (e) { e.stopPropagation(); toolMenu(b, g); };
       t.appendChild(b);
     });
+    var fv = el("button", "", "★"); fv.dataset.act = "fav"; fv.title = "Favourite tools: show / hide the bar (right-click: the list; ★ in any tool menu adds one)";
+    fv.onclick = function () { toggleShow("favbar"); }; fv.oncontextmenu = function (e) { e.preventDefault(); favMenu(fv); }; t.appendChild(fv);
     t.appendChild(el("div", "gap"));
     [["magnet", "⊙", "Magnet"], ["keep", "↻", "Keep drawing (stay in the tool)"], ["hide", "◐", "Hide / show all drawings"],
      ["undo", "↶", "Undo (Ctrl+Z)"], ["redo", "↷", "Redo (Ctrl+Y)"], ["clear", "✗", "Remove every drawing on this symbol"]].forEach(function (a) {
@@ -1026,7 +1203,8 @@
   function toolMenu(btn, g) {
     var r = btn.getBoundingClientRect();
     popup(r.right + 4, r.top, g.kinds.map(function (k) {
-      return { label: k[1], on: lastTool[g.g] === k[0], run: function () { lastTool[g.g] = k[0]; arm(k[0]); } };
+      return { label: k[1], on: lastTool[g.g] === k[0], hint: TOOL_KEYS[k[0]], star: isFav(k[0]), starRun: function () { return toggleFav(k[0]); },
+        run: function () { lastTool[g.g] = k[0]; arm(k[0]); } };
     }), g.title);
   }
   function toolAction(a) {
@@ -1049,7 +1227,11 @@
     var p = $("pop"); p.innerHTML = head ? "<div class='hd'>" + esc(head) + "</div>" : "";
     items.forEach(function (it) {
       if (it.html) { var w = el("div", it.cls || "", it.html); p.appendChild(w); if (it.bind) it.bind(w); return; }
-      var d = el("div", "it" + (it.on ? " on" : ""), esc(it.label)); d.onclick = function () { hidePop(); it.run(); }; p.appendChild(d);
+      var d = el("div", "it" + (it.on ? " on" : ""), "<span class='lb'>" + esc(it.label) + "</span>" + (it.hint ? "<span class='hint'>" + esc(it.hint) + "</span>" : "") +
+        (it.star != null ? "<span class='star" + (it.star ? " on" : "") + "' title='Favourite: show it in the favourites bar'>" + (it.star ? "★" : "☆") + "</span>" : ""));
+      d.onclick = function () { hidePop(); it.run(); }; p.appendChild(d);
+      var sx = d.querySelector(".star");
+      if (sx) sx.onclick = function (e) { e.stopPropagation(); var on = it.starRun(); sx.textContent = on ? "★" : "☆"; sx.classList.toggle("on", on); };
     });
     p.classList.remove("hide");
     var w = p.offsetWidth, h = p.offsetHeight;
@@ -1708,17 +1890,22 @@
   }
   function practiceStats() { return C.Practice.prototype.stats.call({ orders: practiceOrders() }); }
   var prSaveTimer = null;
-  function practiceSave(now) {
+  function practiceSave(now, keepalive) {
     if (!PR || !PR.seq) return;
-    clearTimeout(prSaveTimer);
+    clearTimeout(prSaveTimer); prSaveTimer = null;
     var go = function () {
+      prSaveTimer = null;
       var st = practiceStats(), snap = PR;
+      SAVE.inflight++; paintSave();
       return put("/api/practice/" + snap.name, { name: snap.name, created: snap.created, walked_to: snap.at,
         costs: snap.costs, note: "Practice in replay on priceData M1 BID bars with priceData costs (ChartLab workstation). " +
           "Times UTC epoch seconds.", orders: practiceOrders(), stats: { n: st.n, wins: st.wins, win_rate: st.winRate,
-          net_r: st.netR, net_pips: st.netPips, pf: isFinite(st.pf) ? st.pf : null, max_dd_r: st.maxDD } })
-        .catch(function (e) { toast("practice journal not saved: " + e.message, true); });
+          net_r: st.netR, net_pips: st.netPips, pf: isFinite(st.pf) ? st.pf : null, max_dd_r: st.maxDD } }, keepalive)
+        .then(function () { saveState("practice", "ok"); })
+        .catch(function (e) { saveState("practice", "failed", "practice journal: " + saveWhy(e), function () { practiceSave(true); }); })
+        .then(function () { SAVE.inflight--; paintSave(); });
     };
+    saveState("practice", "pending");
     if (now) go(); else prSaveTimer = setTimeout(go, 800);
   }
   function paintPractice() {
@@ -2026,6 +2213,7 @@
   }
   function toggleShow(k, v) {
     S.show[k] = v == null ? !S.show[k] : !!v;
+    if (k === "favbar") paintFavBar();
     cells.forEach(function (c) {
       if (k === "grid") c.chart.applyOptions(chartLook());
       else if (k === "drawings") c.dm.setDrawingsVisible(S.show.drawings);
@@ -2219,6 +2407,10 @@
       if ((k === "Delete" || k === "Backspace") && c.dm.selection().length) { c.dm.selection().slice().forEach(function (id) { var d = c.dm.get(id); if (d && !d.locked) c.dm.remove(id); }); e.preventDefault(); return; }
       if (mod && (k === "z" || k === "Z")) { c.undoStep(!e.shiftKey); e.preventDefault(); return; }
       if (mod && (k === "y" || k === "Y")) { c.undoStep(false); e.preventDefault(); return; }
+      if (e.altKey && !mod) {                       // Alt+T / H / J / V / F, Alt+Shift+R: the essential tools (TOOL_KEYS)
+        var tk = TOOL_BY_CODE[(e.shiftKey ? "Shift+" : "") + e.code];
+        if (tk) { arm(c.dm.tool() === tk ? null : tk); e.preventDefault(); return; }
+      }
       if (e.altKey && (k === "g" || k === "G")) { gotoDate(); e.preventDefault(); return; }
       if (e.altKey && (k === "r" || k === "R")) { c.load(null); e.preventDefault(); return; }
       if (e.shiftKey && (k === "R")) { replayToggle(); e.preventDefault(); return; }
@@ -2234,6 +2426,13 @@
       else if (k === "+" || k === "=" || k === "-") { var f = k === "-" ? 1.25 : 0.8, mid = (lr.from + lr.to) / 2, h = (lr.to - lr.from) / 2 * f; ts.setVisibleLogicalRange({ from: mid - h, to: mid + h }); }
     });
     if (bc) bc.onmessage = function (ev) { onBroadcast(ev.data); };
+    document.addEventListener("visibilitychange", function () { if (document.hidden) flushAll(false); });   // still alive: read-merge-write
+    window.addEventListener("pagehide", function () { flushAll(true); });
+    window.addEventListener("beforeunload", function (e) {
+      flushAll(true);
+      if (unsavedCount()) { e.preventDefault(); e.returnValue = "Some changes are not saved yet."; return e.returnValue; }
+    });
+    $("stSave").onclick = function () { retryNow(); };
     try { if (WIN !== "main") { localStorage.setItem("chartlab.ws." + WIN + ".open", "1"); window.addEventListener("beforeunload", function () { localStorage.removeItem("chartlab.ws." + WIN + ".open"); }); } } catch (e) { /* private */ }
   }
 
@@ -2249,7 +2448,28 @@
     p.catch(function () { LIVE.status = { state: "unreachable", why: "the ChartLab server did not answer" }; })
       .then(function () { paintLive(); setTimeout(liveTick, 1000); });
   }
+  /** The banner over the charts: the FTMO terminal closed (with a button to open it), or the server gone. */
+  function paintTermBanner() {
+    var tb = $("termBanner"), st = LIVE.status || {};
+    var kind = !LIVE.on ? "" : st.terminal_open === false ? "closed" : st.state === "unreachable" ? "gone" : "";
+    if (kind === "" && LIVE.banner === "closed" && st.state === "live") toast("● Live again: the FTMO terminal is back; the missed minutes are caught up");
+    if (kind === LIVE.banner) return;
+    LIVE.banner = kind;
+    tb.classList.toggle("hide", !kind);
+    if (kind === "closed") {
+      tb.innerHTML = "<b>⚠ The FTMO terminal is closed.</b><span>Live charts and alerts are paused. ChartLab carries on by itself when the terminal is open again; the missed minutes are caught up and checked.</span>" +
+        "<button class='tb' id='tbOpen'>Open FTMO terminal</button>";
+      $("tbOpen").onclick = function () {
+        var x = $("tbOpen"); x.disabled = true; x.textContent = "Opening…";
+        post("/api/terminal/open", {}).then(function (j) { toast(j.why); }).catch(function (e) { toast(e.message, true); x.disabled = false; x.textContent = "Open FTMO terminal"; });
+        setTimeout(function () { var y = $("tbOpen"); if (y) { y.disabled = false; y.textContent = "Open FTMO terminal"; } }, 30000);
+      };
+    } else if (kind === "gone") {
+      tb.innerHTML = "<b>⚠ ChartLab is not running</b><span>(the server did not answer). Changes you make are kept in this browser and saved when it is back: start ChartLab from the desktop shortcut.</span>";
+    } else tb.innerHTML = "";
+  }
   function paintLive() {
+    paintTermBanner();
     var b = $("stLive"); if (!b) return;
     if (!LIVE.on) { b.className = "badge hide"; return; }
     var st = LIVE.status || {}, s = st.state || "starting", ok = s === "live";
@@ -2268,8 +2488,13 @@
       SYMLIST.forEach(function (s) { SYMS[s.symbol] = s; });
       $("symList").innerHTML = SYMLIST.map(function (s) { return "<option value='" + s.symbol + "'>"; }).join("");
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
-      var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN];
-      if (!saved) { try { saved = JSON.parse(localStorage.getItem("chartlab.ws." + WIN) || "null"); } catch (e) { saved = null; } }
+      var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
+      LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
+      try { local = JSON.parse(localStorage.getItem("chartlab.ws." + WIN) || "null"); } catch (e) { local = null; }
+      if (local && local.cells && local.cells.length && (!saved || (local.t || 0) > (saved.t || 0))) saved = local;   // the newer copy wins
+      var fav = r[2].layout && r[2].layout.favTools;
+      if (!Array.isArray(fav)) { try { fav = JSON.parse(localStorage.getItem("chartlab.ws.favTools") || "null"); } catch (e) { fav = null; } }
+      if (Array.isArray(fav)) FAV = fav.filter(function (k) { return KIND_LABEL[k]; });
       if (saved && saved.cells && saved.cells.length) {
         var d0 = defaults();                                         // settings added later keep their defaults
         S = Object.assign(d0, saved, { sync: Object.assign(d0.sync, saved.sync || {}), look: Object.assign(lookDefaults(), saved.look || {}),
@@ -2282,7 +2507,7 @@
       S.cells.forEach(function (c) { if (!SYMS[c.symbol]) c.symbol = "EURUSD"; if (SYMS[c.symbol].timeframes.indexOf(c.tf) < 0) c.tf = "H1"; if (STYLES.indexOf(c.style) < 0) c.style = "candles"; c.inds = c.inds || []; });
       OFF = C.TZ[S.tz] || 0;
       document.body.classList.toggle("light", S.look.theme === "light");
-      buildTools(); buildSide(); bind(); buildGrid(); paintMax();
+      buildTools(); buildSide(); bind(); buildGrid(); paintMax(); paintFavBar(); paintSave();
       api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
       pollAlerts();
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
@@ -2312,9 +2537,15 @@
         practice: PR ? { name: PR.name, at: PR.at, orders: practiceOrders(), stats: practiceStats() } : null,
         alerts: ALERTS.list.map(function (a) { return { id: a.id, status: a.status, symbol: a.symbol, cond: a.cond, fired: a.fired }; }),
         alertSeq: ALERTS.seq, alertEvents: ALERTS.events.length,
-        live: { on: LIVE.on, status: LIVE.status, forming: cells.map(function (c) { return c.liveForm || null; }) } };
+        live: { on: LIVE.on, status: LIVE.status, forming: cells.map(function (c) { return c.liveForm || null; }), rev: cells.map(function (c) { return c.liveRev; }),
+          banner: LIVE.banner || "" },
+        save: { pending: Object.keys(SAVE.pending), failed: Object.assign({}, SAVE.failed), inflight: SAVE.inflight, unsaved: unsavedCount(),
+          badge: $("stSave").textContent },
+        fav: FAV.slice(), favBar: !$("favBar").classList.contains("hide"), favButtons: Array.prototype.map.call($("favBar").querySelectorAll("button[data-k]"), function (b) { return b.dataset.k; }),
+        tool: activeCell() && activeCell().dm ? activeCell().dm.tool() : null };
     },
     placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
+    retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },
     screenshot: function () { var cv = screenshot(activeCell()); return { w: cv.width, h: cv.height }; },
