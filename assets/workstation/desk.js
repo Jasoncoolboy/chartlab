@@ -123,7 +123,7 @@
       d.innerHTML = SY.hits.length ? SY.hits.map(function (s, k) {
         var rec = (S.symRecent || []).indexOf(s.symbol) >= 0;
         return "<div class='hit" + (k === SY.k ? " on" : "") + "' data-s='" + esc(s.symbol) + "'><b>" + esc(s.symbol) + "</b>" +
-          "<span class='muted small'>" + (s.desc ? esc(s.desc) + " · " : "") + (s.digits != null ? s.digits + " digits" : "") + (rec ? " · recent" : "") + "</span></div>";
+          "<span class='muted small'>" + (s.desc ? esc(s.desc) + " · " : "") + (s.group ? esc(s.group) + " · " : "") + (s.digits != null ? s.digits + " digits" : "") + (rec ? " · recent" : "") + "</span></div>";
       }).join("") : "<div class='hit none muted'>no symbol matches " + esc(q) + "</div>";
       d.classList.remove("hide");
       Array.prototype.forEach.call(d.querySelectorAll(".hit[data-s]"), function (h) {

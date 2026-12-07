@@ -535,6 +535,7 @@ pull request per phase, stacked; each version below is one phase.
 | 1 fixes B1-B4, layer order | 0.8.1 | `round5-phase1` | done, PR #7 |
 | 2 speed | 0.9.0 | `round5-phase2` | done, PR #8 |
 | 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
+| 4 watchlist + live set | 0.11.0 | `round5-phase4` | done, PR #10 (priceData PR #3) |
 
 Versions: each phase is its own pull request, so each gets its own minor version (§5's column was written before
 that): Phase 4 = 0.11.0, 5 = 0.12.0, 6 = 0.13.0, 7 = 0.14.0.
@@ -579,3 +580,24 @@ Built as planned in §4.2, §4.5 and §4.7 (the five S items), with these differ
 | the same from the disk cache, new feed: MN3 (with the catalogue read) / M7 | 70 / 18.5 ms |
 | replay bins MN3 + Y1 for 40 days of M1, with the heads / the heads alone | 28 / 0.6 ms |
 | Phase 2's figures re-run (cold M1 open, built H2, quotes, keep-alive, binary bars, core.js) | unchanged (within noise) |
+
+### Phase 4: the watchlist and the live set (v0.11.0)
+
+Built as planned in §4.1, ChartLab side and priceData's P-1 (catalogue) and P-5 (`set_symbols`; priceData PR #3).
+P-2 to P-4 (adding a symbol to priceData) are Phase 5. Differences:
+- the first list is the owner's 13 core symbols in sections, so the live layer syncs 13 symbols, not 33, until the
+  list grows;
+- "open charts" = the charts that ask `/api/live` (every chart following the newest bar does, every second, in every
+  window); a symbol stays live 2 minutes after its last ask, so switching back and forth does not re-probe it;
+- several lists: the ACTIVE list is the one that goes live;
+- a symbol priceData lacks gets the card (no chart, no preview); its "Add to priceData" button comes with Phase 5;
+- on a save conflict (two windows), the other window's version wins and is shown, with a warning.
+
+| measured on this PC, 2026-12-07 (`python tests/bench_round5.py watch`) | time |
+|---|---|
+| the live layer's sync step (priceData's fake terminal), 33 symbols as before / the 13 of the default list / 2 | 142 / 56 / 9.5 ms |
+| `set_symbols`: add a symbol while running (open, probe 1,440 minutes) and remove it | 13.7 ms |
+| the watchlist store: a read (cached; the keeper reads it every 2 s) / a save (check + atomic write) | 0.03 / 1.9 ms |
+| the catalogue view at FTMO's size (1,200 symbols) | 3.2 ms |
+| the keeper's check when nothing changes (every 2 s) | 0.04 ms |
+| `quotes()` for the 13 of the default list / for all 33 (the old watchlist), warm | 0.6 / 2.0 ms |

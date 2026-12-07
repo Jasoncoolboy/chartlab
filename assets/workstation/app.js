@@ -224,6 +224,7 @@
     cells.forEach(function (c) { if (c.dTimer) c.flushDrawings(true, keepalive); });
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeLayout(keepalive); }
     if (prSaveTimer) practiceSave(true, keepalive);
+    if (WL) WL.flush(keepalive);
   }
 
   // ------------------------------------------------------------------ favourite tools (owner 2026-12-04)
@@ -1388,40 +1389,15 @@
     else if (S.side === "trade") paintPractice(); else if (S.side === "alerts") { paintAlerts(); refreshAlerts(); }
     else loadSetupFiles();
   }
-  var WATCH = {};
-  function paintWatch() {
-    var w = $("sideWatch"), c = activeCell();
-    w.innerHTML = SYMLIST.map(function (s) {
-      var q = WATCH[s.symbol];
-      var ch = q ? (q.c - q.p) / q.p * 100 : null;
-      return "<div class='wl" + (c && c.cfg.symbol === s.symbol ? " cur" : "") + "' data-s='" + s.symbol + "'><span class='s'>" + s.symbol + "</span><span class='p'>" +
-        (q ? fmtP(q.c, s.symbol) : "") + "</span><span class='c " + (ch == null ? "" : ch >= 0 ? "up" : "dn") + "'>" + (ch == null ? "" : (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%") + "</span></div>";
-    }).join("");
-    Array.prototype.forEach.call(w.querySelectorAll(".wl"), function (r) { r.onclick = function () { pickSymbol(r.dataset.s); }; });
-    if (!WATCH._t && !(WATCH._done && !LIVE.on)) quoteTick();
-  }
-  /** The watchlist prices (/api/quotes): the last D1 closes, or in live mode the live BID against the last day's
-   *  close, every 5 s while the watchlist is open. */
-  function quoteTick() {
-    clearTimeout(WATCH._t); WATCH._t = null;
-    if (S.side !== "watch" || !S.sideOpen) return;
-    api("/api/quotes").then(function (j) {
-      WATCH._done = true;
-      Object.keys(j.quotes).forEach(function (sym) { WATCH[sym] = j.quotes[sym]; if (S.side === "watch") paintWatchRow(sym); });
-    }).catch(function () { /* left as it was */ }).then(function () { if (LIVE.on) WATCH._t = setTimeout(quoteTick, 5000); });
-  }
-  function paintWatchRow(sym) {
-    var r = document.querySelector(".wl[data-s='" + sym + "']"), q = WATCH[sym]; if (!r || !q) return;
-    var ch = (q.c - q.p) / q.p * 100;
-    r.querySelector(".p").textContent = fmtP(q.c, sym);
-    var cc = r.querySelector(".c"); cc.className = "c " + (ch >= 0 ? "up" : "dn"); cc.textContent = (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%";
-  }
+  /** The watchlist (round 5 Phase 4): assets/workstation/watch.js. */
+  function paintWatch() { if (WL) { WL.paint(); WL.quoteTick(); } }
+  function quoteTick() { if (WL) WL.quoteTick(true); }
   function pickSymbol(sym) {
     sym = String(sym || "").toUpperCase().trim();
     if (!SYMS[sym]) { toast("unknown symbol " + sym, true); return; }
     if (S.sync.symbol) { cells.forEach(function (c) { c.setSymbol(sym); }); broadcast({ type: "symbol", symbol: sym }); }
     else activeCell().setSymbol(sym);
-    if (S.side === "watch") paintWatch();
+    if (S.side === "watch" && WL) WL.paint();
   }
   function refreshObjects() {
     if (S.side !== "objects") return;
@@ -1630,6 +1606,7 @@
     });
     else if (m.type === "editing") showPresence(m.symbol, m.win);
     else if (m.type === "alerts") refreshAlerts();
+    else if (m.type === "watch" && WL) WL.onBroadcast(m);
     else if (m.type === "look") {
       S.look = Object.assign(lookDefaults(), m.look); S.sessions = m.sessions || S.sessions; S.levels = m.levels || S.levels;
       applyLookAll(); scheduleSave();
@@ -2556,6 +2533,7 @@
       if (isTyping(e)) return;
       var c = activeCell(), k = e.key, mod = e.ctrlKey || e.metaKey;
       if (!$("modal").classList.contains("hide")) { if (k === "Escape") closeModal(); return; }
+      if (WL && WL.onKey(e)) { e.preventDefault(); return; }
       if (DESK.onKey(e)) { e.preventDefault(); return; }
       if (k === "Escape") { hidePop(); closeModal(); if (c.dm.tool()) { c.dm.cancelPending(); c.dm.setTool(null); } else c.dm.select([]); paintTools(null); return; }
       if ((k === "Delete" || k === "Backspace") && c.dm.selection().length) { c.dm.selection().slice().forEach(function (id) { var d = c.dm.get(id); if (d && !d.locked) c.dm.remove(id); }); e.preventDefault(); return; }
@@ -2635,14 +2613,16 @@
   }
 
   // ------------------------------------------------------------------ the desk (desk.js, round 5 Phase 3)
-  var DESK = null;
+  var DESK = null, WL = null;              // WL: the watchlist (watch.js, round 5 Phase 4)
   /** What desk.js may use: getters for state that boot replaces (S, SYMLIST), the page's helpers. */
   function deskContext() {
     return { C: C, $: $, el: el, esc: esc, S: function () { return S; }, SYMS: SYMS, SYMLIST: function () { return SYMLIST; },
       GROUPS: function () { return GROUPS || []; }, activeCell: activeCell, popup: popup, hidePop: hidePop, toast: toast,
       scheduleSave: scheduleSave, paintHeader: paintHeader, pickSymbol: pickSymbol, fmtP: fmtP,
       fmtTime: function (t) { return C.fmtTime(t, OFF); }, replaying: function () { return !!R; }, cells: function () { return cells; },
-      relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); } };
+      relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); },
+      api: api, put: put, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
+      live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; } };
   }
 
   // ------------------------------------------------------------------ boot
@@ -2652,6 +2632,7 @@
       INFO = r[0]; GROUPS = INFO.groups; SYMLIST = r[1].symbols;
       SYMLIST.forEach(function (s) { SYMS[s.symbol] = s; });
       DESK = window.ChartLabDesk.install(deskContext());
+      WL = window.ChartLabWatch.install(deskContext());
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
       LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
@@ -2673,6 +2654,7 @@
       OFF = C.TZ[S.tz] || 0;
       document.body.classList.toggle("light", S.look.theme === "light");
       buildTools(); buildSide(); bind(); DESK.start(); buildGrid(); paintMax(); paintFavBar(); paintSave();
+      WL.load().then(function () { paintWatch(); }).catch(function (e) { toast("watchlist: " + e.message, true); });
       api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
       pollAlerts();
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
@@ -2715,6 +2697,7 @@
     },
     placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
     desk: function () { return DESK; },
+    watch: function () { return WL; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },

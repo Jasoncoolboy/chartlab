@@ -408,7 +408,7 @@
     q = String(q || "").trim().toUpperCase(); recent = recent || [];
     var scored = [];
     list.forEach(function (s, i) {
-      var name = s.symbol.toUpperCase(), desc = String(s.desc || "").toUpperCase(), r = recent.indexOf(s.symbol), score;
+      var name = s.symbol.toUpperCase(), desc = (String(s.desc || "") + " " + String(s.group || "")).toUpperCase(), r = recent.indexOf(s.symbol), score;
       if (!q) score = r >= 0 ? r : 1000 + i;
       else if (name === q) score = 0;
       else if (name.indexOf(q) === 0) score = 100 + name.length;

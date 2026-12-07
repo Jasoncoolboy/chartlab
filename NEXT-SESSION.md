@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-3 DONE (v0.8.1, v0.9.0, v0.10.0), Phase 4 next
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-4 DONE (v0.8.1, v0.9.0, v0.10.0, v0.11.0), Phase 5 next
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -55,9 +55,21 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     countdown on the price axis, data window, Focus (Shift+F, remembered per window).
   - [x] replay heads (`/api/bins` `heads`): a replayed MN3 / Y1 bar is the whole bar.
   - Limit: without `--live` MN3 / Y1 show complete bars only (no forming bar in priceData).
-- [ ] Phase 4 (v0.11.0), watchlist + live set (priceData P-1 catalogue, P-5 `set_symbols`; then ChartLab
-  `/api/catalog`, `/api/watchlists`, the watchlist UI, symbol categories in the search). Phase 5 (v0.12.0), add a
-  symbol (priceData). Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
+- [x] Phase 4 (v0.11.0), watchlist + live set, branch `round5-phase4` (from `round5-phase3`), PR #10. Timings: ROUND5_PLAN §10.
+  - [x] priceData P-1 catalogue (`data/live/catalog.json`, `read_catalog`) and P-5 `LiveSync.set_symbols`: priceData
+    branch `live-catalog-symbols`, PR #3 (67 tests pass; planted control: no repair = the 11-minute hole stays).
+    ChartLab works with an older priceData too (the live layer then syncs every symbol, as before).
+  - [x] `watchlists.py` (store with revision / 409, catalogue view, `LiveSetKeeper`, `initial_set`), `/api/catalog`,
+    `/api/watchlists`, `serve --live` starts with the computed set; quotes with `bid` / `ask` / `sp`.
+  - [x] page `assets/workstation/watch.js`; categories in the top symbol search.
+  - [x] tests `tests/test_round5_watch.py` (18, incl. end to end through priceData's real LiveSync + control);
+    `tests/cdp.py` accepts page dialogs; bench `python tests/bench_round5.py watch`. Suite: 343.
+  - ⚠ KNOWN FLAKE, pre-existing (Phase 3 code fails it 2 of 6 runs too): `test_round5_desk.py::test_typed_timeframe_on_a_chart`
+    sometimes records `Error: Value is null` thrown inside lightweight-charts 5.3.0's line pane view
+    (`Ct.Line` -> `a()`, a stale bar index while painting after a timeframe switch with the mouse crosshair on the
+    chart). One frame lost; the next paints. Repro: run `tests/test_round5_desk.py` ~6 times. Not fixed yet. Also seen
+    once in one full run, not again: `test_round5_fixes.py::test_b1_...` waited 90 s for the page's first bars.
+- [ ] Phase 5 (v0.12.0), add a symbol (priceData). Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):

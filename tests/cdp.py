@@ -48,6 +48,7 @@ class Browser:
     def __init__(self, width: int = 1500, height: int = 900, timeout: float = 30.0):
         self.width, self.height, self.timeout = width, height, timeout
         self.errors: list[str] = []
+        self.dialogs: list[dict] = []          # alert / confirm / beforeunload prompts: recorded and accepted
         self.console: list[str] = []
         self._id = 0
 
@@ -127,6 +128,11 @@ class Browser:
             self.console.append(f"{p.get('type')}: {text}")
             if p.get("type") in ("error", "assert"):
                 self.errors.append(f"console.{p.get('type')}: {text}")
+        elif m == "Page.javascriptDialogOpening":       # accepted at once (a person clicking OK / Leave)
+            self.dialogs.append({"type": p.get("type"), "message": p.get("message")})
+            self._id += 1
+            self._ws.send(json.dumps({"id": self._id, "method": "Page.handleJavaScriptDialog",
+                                      "params": {"accept": True}}))
         elif m == "Log.entryAdded":
             e = p.get("entry", {})
             if e.get("level") == "error":
@@ -160,6 +166,7 @@ class Browser:
     # ------------------------------------------------------------------ helpers
     def goto(self, url: str):
         self.call("Log.enable")
+        self.call("Page.enable")                        # dialogs (a page that asks before it is left)
         self.call("Page.navigate", url=url)
 
     def eval(self, expr: str, timeout: float | None = None):

@@ -656,9 +656,15 @@ class PriceDataFeed:
     def quotes(self, symbols=None) -> dict:
         """The watchlist: per symbol ``{c, p, t, live}`` = the last price against the close of the complete D1 bar
         before it. Live: ``c`` = the forming minute's close (BID) and ``p`` = the last complete D1 close before that
-        minute's day; otherwise (or nothing forming) the last two complete D1 closes. Reads only the D1 frames."""
+        minute's day, plus the terminal's newest ``bid`` / ``ask`` and ``sp`` = their spread in pips (display only,
+        never a cost: costs come from priceData's cost models); otherwise (or nothing forming) the last two complete
+        D1 closes. Reads only the D1 frames. A symbol priceData does not hold is left out."""
         out = {}
-        for s in symbols or [x["symbol"] for x in self.symbols()]:
+        held = {x["symbol"]: x for x in self.symbols()}
+        for s in symbols or list(held):
+            s = str(s).upper()
+            if s not in held:
+                continue
             try:
                 d1 = self.frame(s, "D1")
             except (KeyError, ValueError, FileNotFoundError):
@@ -669,7 +675,13 @@ class PriceDataFeed:
                 day = int(self._bin_open(server, "D1")[0])
                 i = int(np.searchsorted(d1.t, day, side="left"))
                 if i > 0:
-                    out[s] = {"c": float(f["close"]), "p": float(d1.c[i - 1]), "t": int(d1.t[i - 1]), "live": True}
+                    q = {"c": float(f["close"]), "p": float(d1.c[i - 1]), "t": int(d1.t[i - 1]), "live": True}
+                    tk = self.live.tick(s)
+                    pip = held[s].get("pip")
+                    if tk and pip:
+                        q.update(bid=float(tk["bid"]), ask=float(tk["ask"]),
+                                 sp=round((float(tk["ask"]) - float(tk["bid"])) / float(pip), 2))
+                    out[s] = q
                     continue
             if len(d1.t) >= 2:
                 out[s] = {"c": float(d1.c[-1]), "p": float(d1.c[-2]), "t": int(d1.t[-1]), "live": False}
