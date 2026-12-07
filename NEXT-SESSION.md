@@ -3,7 +3,43 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: v0.8.0 = round 4: launcher, terminal closed, safe saves, favourites (2026-12-04), DONE
+## START HERE: round 5 = closer to TradingView (2026-12-07): PLAN, waiting for the owner's approval
+
+**Owner (2026-12-07):**
+- Review every code file for best practice and efficiency.
+- Plan to bring the UI and ease of use closer to TradingView, suggesting missing features.
+- A watchlist with add / remove from FTMO's own symbol list. A symbol priceData lacks is downloaded through priceData.
+  Live data only for the watchlist.
+- 3M / 6M / 1Y / 2Y / 3Y and custom timeframes (typed or searched); favourite timeframes on the top bar.
+- Bugs:
+  - a layout change loses the chart's settings and indicators ("it shows once clicked");
+  - the magnet does not snap while drawing;
+  - the crosshair disappears over a rectangle.
+- Drawings / price in front or behind (default: price in front).
+- Better alerts; a Focus button; a guideline for where systems put setup files; remove the TV logo.
+- "plan nicely please".
+
+**The plan:** `docs/ROUND5_PLAN.md`:
+- §2 the four bug causes, from the code; each one is to be confirmed by a failing test first;
+- §3 the code review;
+- §4 the feature designs;
+- §5 seven phases;
+- §6 how it is tested;
+- §7 ten questions, with defaults.
+
+Nothing is built yet. Branch `round5-plan`.
+
+**Next:**
+- [ ] The owner approves the plan (as a whole or phase by phase) and answers Q1-Q10, or says "go" for the defaults.
+- [ ] Phase 1 (fixes B1-B4 + layer order) on a feature branch. The tests come first and must fail on today's code.
+- [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
+
+**Measured 2026-12-07** (for §3):
+- the first open of EURUSD M1 takes 2.1 s, cold;
+- 100,000 bars are 4.76 MB of JSON and take 152 ms to encode; gzip gives 0.92 MB for 126 ms more;
+- the priceData manifest is 523 KB and takes 4.3 ms per parse.
+
+## State (2026-12-04): v0.8.0 = round 4: launcher, terminal closed, safe saves, favourites (2026-12-04), DONE
 
 **Owner (2026-12-04):**
 * "create a script ... a shortcut to desktop for warning me if ftmo not open and to open it before run the script

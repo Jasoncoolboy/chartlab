@@ -239,3 +239,16 @@ Answers: the plan as a whole; favourites = a favourite TOOLS bar; one real close
 * A higher-timeframe close alert is not re-judged on a late bar.
 * Closing the "ChartLab live" window kills the server without its clean-up. The writer lock is taken over at the
   next start, and every written bar is already on disk.
+
+## 11. Round 5 (planned 2026-12-07): closer to TradingView
+
+The review and the plan are in `docs/ROUND5_PLAN.md` (waiting for the owner's approval):
+- the four bugs;
+- the code review;
+- the watchlist from FTMO's symbols with downloads through priceData;
+- new and custom timeframes;
+- the layer order;
+- alerts;
+- Focus mode;
+- the setups guideline;
+- seven phases.
