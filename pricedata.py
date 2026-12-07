@@ -45,7 +45,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import chart, export, sources
+from . import chart, export, sources, timeframes
 
 DEFAULT_ROOT = Path(os.environ.get("PRICEDATA_ROOT", r"C:\personalCode\tradingProjects\priceData"))
 SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "NZDUSD",
@@ -292,14 +292,23 @@ def aggregate_m1(m1: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     return out
 
 
-def bin_end(label, timeframe: str) -> pd.Timestamp:
-    """Where the bar opening at ``label`` ends, on the same clock (W1: 7 days on; MN: the next month's 1st)."""
+def bin_end(label, timeframe: str, weekends: bool = False) -> pd.Timestamp:
+    """Where the bar opening at ``label`` ends, on the same clock (W1: 7 days on; MN: the next month's 1st; any other
+    timeframe: ``timeframes.end``)."""
     tf, t = timeframe.upper(), pd.Timestamp(label)
     if tf == "W1":
         return t + pd.Timedelta(days=7)
     if tf == "MN":
         return t + pd.offsets.MonthBegin(1)
-    return t + pd.Timedelta(seconds=PERIOD_SEC.get(tf) or BUILT_SEC[tf])
+    sec = PERIOD_SEC.get(tf) or BUILT_SEC.get(tf)
+    if sec:
+        return t + pd.Timedelta(seconds=sec)
+    return timeframes.end(t, tf, weekends)
+
+
+def is_standard_built(tf: str) -> bool:
+    """MT5's own built timeframes (M2..H12, each divides a day), folded by ``aggregate_m1``."""
+    return tf.upper() in BUILT_RULES
 
 
 def complete_until(symbol: str, m1_last, root: str | Path | None = None) -> pd.Timestamp:
@@ -329,7 +338,7 @@ def live_module(root: str | Path | None = None):
 
 
 def live_extension(symbol: str, timeframe: str, after, root: str | Path | None = None,
-                   clean_m1: pd.DataFrame | None = None) -> pd.DataFrame:
+                   clean_m1: pd.DataFrame | None = None, weekends: bool = False) -> pd.DataFrame:
     """Server-clock bars of ``timeframe`` opening after the clean bar ``after`` (server time), from priceData's live
     layer: priceData's own ``extension`` for its nine timeframes; ChartLab's built ones (M2..H12) from the same M1
     (clean M1 from the next bin + live) with ``aggregate_m1``. Complete bars only. Empty when nothing is live.
@@ -341,12 +350,27 @@ def live_extension(symbol: str, timeframe: str, after, root: str | Path | None =
     live = live_module(root)
     if tf in TIMEFRAMES:
         return live.extension(base, symbol, tf, after)
-    if tf not in BUILT_RULES:
-        raise ValueError(f"unknown timeframe {tf!r}")
+    tf = timeframes.canonical(tf)
+    src_tf = timeframes.source(tf)
     lv = live.load_live(base, symbol)
     if lv.empty:
         return lv
-    start = bin_end(after, tf)
+    start = bin_end(after, tf, weekends)
+    if src_tf != "M1":
+        # D<n> / W<n> / MN<n> / Y<n>: the clean source bars from the next bin on, then priceData's own live extension of
+        # that source timeframe (complete bars only), folded; a bin is kept once its last source bar is complete
+        full = load_frame(symbol, src_tf, root=root, clock="server")
+        src = full.loc[full.index >= pd.Timestamp(start), [c for c in _AGG if c in full.columns]]
+        ext = live.extension(base, symbol, src_tf, full.index[-1])
+        both = pd.concat([src, ext[[c for c in src.columns if c in ext.columns]]]) if len(ext) else src
+        if both.empty:
+            return lv.iloc[0:0]
+        built = timeframes.build(both, tf, weekends)
+        data_end = bin_end(both.index[-1], src_tf)
+        out = built.loc[(built.index >= pd.Timestamp(start))
+                        & (timeframes.ends(built.index, tf, weekends) <= data_end)]
+        out.attrs = {}
+        return out
     if clean_m1 is None:
         clean_m1 = pd.read_parquet(parquet_path(symbol, "M1", root), filters=[("Datetime", ">=", pd.Timestamp(start))])
     else:
@@ -355,16 +379,16 @@ def live_extension(symbol: str, timeframe: str, after, root: str | Path | None =
     m1 = pd.concat([clean_m1[list(lv.columns)], tail]) if len(clean_m1) else tail
     if m1.empty:
         return lv.iloc[0:0]
-    built = aggregate_m1(m1, tf)
+    built = aggregate_m1(m1, tf) if is_standard_built(tf) else timeframes.build(m1, tf, weekends)
     data_end = m1.index[-1] + pd.Timedelta(minutes=1)
-    keep = [t >= start and bin_end(t, tf) <= data_end for t in built.index]
+    keep = [t >= start and bin_end(t, tf, weekends) <= data_end for t in built.index]
     out = built.loc[keep]
     out.attrs = {}
     return out
 
 
 def _m1_build(m1_server: pd.DataFrame, tf: str, start=None, end=None, clock: str = "utc",
-              until=None) -> pd.DataFrame:
+              until=None, weekends: bool = False, covered_from=None) -> pd.DataFrame:
     """``tf`` built from server-clock M1 for the window [start, end) in ``clock``.
 
     M1 is cut one whole bin (+3 h for the clock offset) wider than the window on
@@ -373,6 +397,9 @@ def _m1_build(m1_server: pd.DataFrame, tf: str, start=None, end=None, clock: str
     forming when M1 ends, which a native file never holds.
     """
     pad = pd.Timedelta(days=35 if tf == "MN" else 8 if tf == "W1" else 1) + pd.Timedelta(hours=3)
+    if not (tf in M1_RULES or is_standard_built(tf)):
+        # any other timeframe: longer than its longest bin (D<n> counts trading days, holidays too; a year 366 days)
+        pad = max(pad, pd.Timedelta(seconds=timeframes.seconds(tf) * 1.6) + pd.Timedelta(days=4))
     m = m1_server
     if start is not None:
         m = m.loc[m.index >= pd.Timestamp(start) - pad]
@@ -380,11 +407,19 @@ def _m1_build(m1_server: pd.DataFrame, tf: str, start=None, end=None, clock: str
         m = m.loc[m.index < pd.Timestamp(end) + pad]
     if m.empty:
         return m1_server.iloc[0:0][[c for c in _AGG if c in m1_server.columns]]
-    out = aggregate_m1(m, tf)
-    if until is not None and len(out):
-        attrs = out.attrs
-        out = out.loc[[bin_end(t, tf) <= until for t in out.index]]
-        out.attrs = attrs
+    if tf in M1_RULES or is_standard_built(tf):
+        out = aggregate_m1(m, tf)
+        if until is not None and len(out):
+            attrs = out.attrs
+            out = out.loc[[bin_end(t, tf) <= until for t in out.index]]
+            out.attrs = attrs
+    else:
+        # any other timeframe (round 5: M7, H5, D2, W2, MN3, Y1, ...), folded from ``m1_server``, which is then the
+        # server-clock frame of ``timeframes.source(tf)`` (M1, D1, W1 or MN), on the fixed anchors of ``timeframes``
+        # (``covered_from``: see ``timeframes.build``; a window cut here is padded wider than a bin, so only the
+        # data's own start can truncate one)
+        out = timeframes.complete(timeframes.build(m, tf, weekends, covered_from), tf, until, weekends)
+        out.attrs = {"m1_first": m.index[0], "m1_last": m.index[-1]}
     if clock == "utc":
         first, last = sources.ftmo_server_to_utc(pd.DatetimeIndex([out.attrs["m1_first"], out.attrs["m1_last"]]))
         conv = out.copy()

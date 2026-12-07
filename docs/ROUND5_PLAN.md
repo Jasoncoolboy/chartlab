@@ -533,7 +533,11 @@ pull request per phase, stacked; each version below is one phase.
 | phase | version | branch | state |
 |---|---|---|---|
 | 1 fixes B1-B4, layer order | 0.8.1 | `round5-phase1` | done, PR #7 |
-| 2 speed | 0.9.0 | `round5-phase2` | done |
+| 2 speed | 0.9.0 | `round5-phase2` | done, PR #8 |
+| 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
+
+Versions: each phase is its own pull request, so each gets its own minor version (§5's column was written before
+that): Phase 4 = 0.11.0, 5 = 0.12.0, 6 = 0.13.0, 7 = 0.14.0.
 
 ### Phase 2: measured (`python tests/bench_round5.py`)
 
@@ -554,3 +558,24 @@ pull request per phase, stacked; each version below is one phase.
 
 Not built: the push stream (§3.2). With keep-alive a poll costs about 0.4 ms. The live layer syncs once a second
 anyway.
+
+### Phase 3: the desk (v0.10.0)
+
+Built as planned in §4.2, §4.5 and §4.7 (the five S items), with these differences:
+- the date-range bar is in the status bar and acts on the active chart (as TradingView's bottom bar does);
+- the countdown is on the price axis of every live chart and also in the status bar;
+- symbol categories wait for Phase 4's catalogue;
+- the honest limit of §4.2, measured: without `--live`, Y1 shows the 4 complete years (2022-2025), Y2 2 and Y3 1;
+  with `--live` the forming bar is added, folded from its whole M1;
+- found on the way and fixed: the page read MN3 as 60 seconds; the favourite tools bar opened on the legend; a
+  replayed bar longer than the replay buffer (MN3, Y1) would have been truncated, so `/api/bins` now sends its head.
+
+| measured on this PC, 2026-12-07 (`python tests/bench_round5.py timeframes`) | time |
+|---|---|
+| fold EURUSD M1 (1,817,268 rows) to H2: MT5's `aggregate_m1` / the new `timeframes.build` (the same bars) | 203 / 189 ms |
+| fold M1 to M7 / D1 to D2 / MN to MN3 | 246 / 3.0 / 4.5 ms |
+| first open of EURUSD MN3 / Y1 / D2 / W2 (fresh feed, empty disk cache) | 146 / 77 / 99 / 63 ms |
+| first open of EURUSD H5 / M7 (built from M1, which is read first) | 336 / 346 ms |
+| the same from the disk cache, new feed: MN3 (with the catalogue read) / M7 | 70 / 18.5 ms |
+| replay bins MN3 + Y1 for 40 days of M1, with the heads / the heads alone | 28 / 0.6 ms |
+| Phase 2's figures re-run (cold M1 open, built H2, quotes, keep-alive, binary bars, core.js) | unchanged (within noise) |

@@ -1,6 +1,6 @@
 """Round 5 speed benchmark (docs/ROUND5_PLAN.md §3.2, §10): the same measurements before and after Phase 2.
 
-    python tests/bench_round5.py [server] [node] [page] [--json out.json]
+    python tests/bench_round5.py [server] [node] [page] [timeframes] [--json out.json]
 
 server: priceData feed and HTTP; node: core.js indicators on 100,000 bars; page: the chart's live and replay updates in
 headless Edge. Real priceData bars, a temp workspace, a free port (never the owner's). Not a unit test: numbers vary by
@@ -116,6 +116,40 @@ def bench_server():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def bench_timeframes():
+    """Round 5 Phase 3: any timeframe. The fold (timeframes.build) against MT5's own (aggregate_m1) on the same M1, the
+    first open of each new timeframe (a fresh feed, an empty disk cache, then the disk cache), and the replay heads."""
+    print("timeframes (Phase 3)")
+    from chartlab import timeframes
+    m1 = pricedata.load_frame("EURUSD", "M1", clock="server")
+    put(f"EURUSD M1 rows folded", len(m1), "rows")
+    put("aggregate_m1(M1, H2) (MT5's built timeframes)", med(lambda: pricedata.aggregate_m1(m1, "H2"), 3))
+    put("timeframes.build(M1, H2) (the same bars)", med(lambda: timeframes.build(m1, "H2"), 3))
+    put("timeframes.build(M1, M7)", med(lambda: timeframes.build(m1, "M7"), 3))
+    d1 = pricedata.load_frame("EURUSD", "D1", clock="server")
+    mn = pricedata.load_frame("EURUSD", "MN", clock="server")
+    put("timeframes.build(D1, D2)", med(lambda: timeframes.build(d1, "D2")))
+    put("timeframes.build(MN, MN3)", med(lambda: timeframes.build(mn, "MN3")))
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_tf_"))
+    try:
+        fd = feeds.PriceDataFeed(cache_dir=tmp)
+        for tf in ("MN3", "Y1", "D2", "W2", "H5", "M7"):
+            t0 = time.perf_counter()
+            fd.bars("EURUSD", tf, limit=3000)
+            put(f"first open EURUSD {tf} (fresh feed, empty disk cache)", round((time.perf_counter() - t0) * 1000, 1))
+        fd2 = feeds.PriceDataFeed(cache_dir=tmp)
+        for tf in ("MN3", "M7"):
+            t0 = time.perf_counter()
+            fd2.bars("EURUSD", tf, limit=3000)
+            put(f"first open EURUSD {tf} (new feed, from the disk cache)", round((time.perf_counter() - t0) * 1000, 1))
+        fr1 = fd2.frame("EURUSD", "M1")
+        a = int(fr1.t[-60 * 24 * 50])
+        put("bins(MN3, Y1) 40 days, with heads", med(lambda: fd2.bins("EURUSD", ["MN3", "Y1"], a, a + 40 * 86400, raw=True)))
+        put("  of which the heads", med(lambda: fd2._heads("EURUSD", [a + 60], {"MN3": [a - 40 * 86400], "Y1": [a - 300 * 86400]}, False)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 NODE_BENCH = r"""
 const C = require(process.argv[1]);
 let s = 7, p = 1.1; const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
@@ -211,6 +245,6 @@ if __name__ == "__main__":
         out = Path(sys.argv[sys.argv.index("--json") + 1])
         which = [a for a in which if a != str(out) and a != sys.argv[sys.argv.index("--json") + 1]]
     for w in which:
-        {"server": bench_server, "node": bench_node, "page": bench_page}[w]()
+        {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes}[w]()
     if out:
         out.write_text(json.dumps(OUT, indent=1), encoding="utf-8")

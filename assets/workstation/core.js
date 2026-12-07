@@ -212,24 +212,27 @@
   /**
    * Folds revealed M1 bars into one timeframe's bars. `bins[i]` = the UTC open of the bar M1 bar i belongs to (from
    * the server's /api/bins: cut on the FTMO server clock, as priceData cuts every bar). push(i) reveals M1 bar i and
-   * returns {closed: the bar it completed or null, forming: the bar it belongs to so far}.
+   * returns {closed: the bar it completed or null, forming: the bar it belongs to so far}. `head` (optional, /api/bins
+   * `heads[tf]`): the part of the first bin before m1[0] ({t, o, h, l, v}); a bar longer than the M1 buffer (MN3, Y1)
+   * starts from it, so its open, high and low are the whole bar's.
    */
-  function Folder(m1, bins) {
-    this.m1 = m1; this.bins = bins; this.cur = null;
+  function Folder(m1, bins, head) {
+    this.m1 = m1; this.bins = bins; this.cur = null; this.head = head || null;
   }
   Folder.prototype.push = function (i) {
     var m = this.m1, b = this.bins[i], closed = null;
     if (this.cur && this.cur.time !== b) { closed = this.cur; this.cur = null; }
-    if (!this.cur) this.cur = { time: b, open: m.o[i], high: m.h[i], low: m.l[i], close: m.c[i], volume: m.v ? m.v[i] : 0 };
-    else {
-      var c = this.cur;
-      if (m.h[i] > c.high) c.high = m.h[i];
-      if (m.l[i] < c.low) c.low = m.l[i];
-      c.close = m.c[i];
-      c.volume += m.v ? m.v[i] : 0;
+    if (!this.cur) {                                   // a new bar: from the head when it is this bin's, else this M1
+      var hd = this.head; this.head = null;
+      this.cur = hd && hd.t === b ? { time: b, open: hd.o, high: hd.h, low: hd.l, close: m.c[i], volume: hd.v }
+        : { time: b, open: m.o[i], high: m.h[i], low: m.l[i], close: m.c[i], volume: 0 };
     }
-    return { closed: closed, forming: { time: this.cur.time, open: this.cur.open, high: this.cur.high,
-      low: this.cur.low, close: this.cur.close, volume: this.cur.volume } };
+    var c = this.cur;
+    if (m.h[i] > c.high) c.high = m.h[i];
+    if (m.l[i] < c.low) c.low = m.l[i];
+    c.close = m.c[i];
+    c.volume += m.v ? m.v[i] : 0;
+    return { closed: closed, forming: { time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume } };
   };
 
   /** The index of the last element of the sorted array `a` that is <= t (-1 when none). */
@@ -313,6 +316,110 @@
     else if (kind === "W1") e = s + 7 * 86400;
     else { var d = new Date(s * 1000); e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000; }
     return e - serverOffset(e - off);
+  }
+
+  // ------------------------------------------------------------------ timeframes (round 5; mirrors timeframes.py)
+  var TF_UNITS = ["M", "H", "D", "W", "MN", "Y"];
+  var TF_LIMIT = { M: 1439, H: 23, D: 365, W: 104, MN: 120, Y: 10 };
+  var TF_NAME = { M: "minute", H: "hour", D: "day", W: "week", MN: "month", Y: "year" };
+  var TF_NATIVE = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN"];
+  /** "MN3" -> ["MN", 3] (MT5-style names; MN alone is one month), or null. */
+  function tfSplit(tf) {
+    var s = String(tf || "").trim().toUpperCase();
+    if (s === "MN") return ["MN", 1];
+    var m = /^(MN|M|H|D|W|Y)(\d{1,4})$/.exec(s);
+    return m ? [m[1], +m[2]] : null;
+  }
+  /** The one name of a timeframe (M60 -> H1, H24 -> D1, MN12 -> Y1, MN1 -> MN), or null when it is not one. */
+  function tfCanonical(tf) {
+    var p = tfSplit(tf); if (!p) return null;
+    var u = p[0], n = p[1];
+    if (n < 1) return null;
+    if (u === "M" && n % 60 === 0) { u = "H"; n = n / 60; }
+    if (u === "H" && n === 24) { u = "D"; n = 1; }
+    if (u === "MN" && n % 12 === 0) { u = "Y"; n = n / 12; }
+    if (n > TF_LIMIT[u]) return null;
+    return u === "MN" && n === 1 ? "MN" : u + n;
+  }
+  var TF_WORDS = [["MN", /^(mn|mo|mos|mon|mons|month|months)$/], ["Y", /^(y|yr|yrs|year|years)$/], ["W", /^(w|wk|wks|week|weeks)$/],
+    ["D", /^(d|day|days)$/], ["H", /^(h|hr|hrs|hour|hours)$/], ["M", /^(m|min|mins|minute|minutes)$/]];
+  /** Every timeframe a typed text can mean, most likely first: "90" -> M90, D90, ...; "4h" -> H4; "3 months" -> MN3. */
+  function tfParse(text) {
+    var s = String(text || "").trim().toLowerCase().replace(/\s+/g, ""), out = [];
+    function add(u, n) { var c = tfCanonical(u + n); if (c && out.indexOf(c) < 0) out.push(c); }
+    if (!s) return out;
+    var m = /^(mn|m|h|d|w|y)(\d{1,4})$/.exec(s);
+    if (m) { add(m[1].toUpperCase(), +m[2]); return out; }
+    if (s === "mn") return ["MN"];
+    m = /^(\d{1,4})([a-z]*)$/.exec(s);
+    if (!m) return out;
+    var n = +m[1], w = m[2];
+    if (w) { TF_WORDS.forEach(function (x) { if (x[1].test(w)) add(x[0], n); }); return out; }
+    TF_UNITS.forEach(function (u) { add(u, n); });
+    return out;
+  }
+  function tfLabel(tf) {
+    var c = tfCanonical(tf); if (!c) return String(tf);
+    var p = tfSplit(c);
+    return p[1] + " " + TF_NAME[p[0]] + (p[1] !== 1 ? "s" : "");
+  }
+  /** Nominal seconds (a month 30 days, a year 365): paging and the time axis only. */
+  function tfSeconds(tf) {
+    var p = tfSplit(tfCanonical(tf) || tf); if (!p) return 3600;
+    return p[1] * { M: 60, H: 3600, D: 86400, W: 604800, MN: 2592000, Y: 31536000 }[p[0]];
+  }
+  /** The UTC time the bar opening at UTC `t` ends (the bar countdown), on the server clock as feeds / timeframes.py cut
+   *  it: minutes / hours at the next step or server midnight; D1 the next server midnight; W<n> n weeks; MN<n> n months;
+   *  Y<n> n years. null for D<n> with n > 1 (trading days: the page does not count holidays). */
+  function barEnd(t, tf) {
+    var c = tfCanonical(tf), p = c && tfSplit(c); if (!p) return null;
+    var u = p[0], n = p[1], off = serverOffset(t), s = t + off, e;
+    if (u === "M" || u === "H") { var day = Math.floor(s / 86400) * 86400; e = Math.min(s + n * (u === "M" ? 60 : 3600), day + 86400); }
+    else if (u === "D") { if (n !== 1) return null; e = Math.floor(s / 86400) * 86400 + 86400; }
+    else if (u === "W") e = s + n * 7 * 86400;
+    else { var d = new Date(s * 1000), months = u === "MN" ? n : 12 * n; e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1) / 1000; }
+    return e - serverOffset(e - off);
+  }
+  /** "1:02:03" / "4:59" / "2d 03:00" for a countdown of `sec` seconds. */
+  function fmtCountdown(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60;
+    function p2(v) { return v < 10 ? "0" + v : "" + v; }
+    if (d) return d + "d " + p2(h) + ":" + p2(m);
+    return (h ? h + ":" + p2(m) : m) + ":" + p2(x);
+  }
+  /** The date-range bar (TradingView's 1D 5D 1M ...): the span in seconds back from the last bar ("ytd": since the
+   *  1st of January; "all": everything) and the timeframe that shows it in a few hundred bars. */
+  var RANGES = [["1D", 86400, "M1"], ["5D", 5 * 86400, "M5"], ["1M", 31 * 86400, "M30"], ["3M", 92 * 86400, "H1"],
+    ["6M", 183 * 86400, "H4"], ["YTD", "ytd", "D1"], ["1Y", 366 * 86400, "D1"], ["5Y", 5 * 366 * 86400, "W1"], ["All", "all", "W1"]];
+  function rangeFor(key, lastT) {
+    for (var i = 0; i < RANGES.length; i++) if (RANGES[i][0] === key) {
+      var r = RANGES[i], from;
+      if (r[1] === "all") from = null;
+      else if (r[1] === "ytd") from = Date.UTC(new Date(lastT * 1000).getUTCFullYear(), 0, 1) / 1000;
+      else from = lastT - r[1];
+      return { from: from, to: lastT, tf: r[2] };
+    }
+    return null;
+  }
+  /** Symbols matching a typed text, best first: exact, then prefix, then anywhere in the name or description; with
+   *  no text, `recent` first. Each item: {symbol, desc?, group?}. */
+  function symbolSearch(list, q, recent, max) {
+    q = String(q || "").trim().toUpperCase(); recent = recent || [];
+    var scored = [];
+    list.forEach(function (s, i) {
+      var name = s.symbol.toUpperCase(), desc = String(s.desc || "").toUpperCase(), r = recent.indexOf(s.symbol), score;
+      if (!q) score = r >= 0 ? r : 1000 + i;
+      else if (name === q) score = 0;
+      else if (name.indexOf(q) === 0) score = 100 + name.length;
+      else if (name.indexOf(q) > 0) score = 300 + name.indexOf(q);
+      else if (desc.indexOf(q) >= 0) score = 600 + desc.indexOf(q);
+      else return;
+      if (q && r >= 0) score -= 50;
+      scored.push([score, i, s]);
+    });
+    scored.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    return scored.slice(0, max || 50).map(function (x) { return x[2]; });
   }
 
   // ------------------------------------------------------------------ trading sessions
@@ -512,7 +619,9 @@
   var api = { TZ: TZ, TZ_LABEL: TZ_LABEL, fmtTime: fmtTime, parseTime: parseTime, sma: sma, ema: ema, rma: rma,
     wma: wma, stdev: stdev, bb: bb, rsi: rsi, macd: macd, atr: atr, trueRange: trueRange, highest: highest, lowest: lowest,
     donchian: donchian, stoch: stoch, heikinAshi: heikinAshi, INDICATORS: INDICATORS, Folder: Folder,
-    lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, decodeBin: decodeBin, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
+    lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, decodeBin: decodeBin, tfSplit: tfSplit, tfCanonical: tfCanonical,
+    tfParse: tfParse, tfLabel: tfLabel, tfSeconds: tfSeconds, TF_NATIVE: TF_NATIVE, barEnd: barEnd, fmtCountdown: fmtCountdown,
+    RANGES: RANGES, rangeFor: rangeFor, symbolSearch: symbolSearch, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
     serverOffset: serverOffset, periodEnd: periodEnd, SESSIONS: SESSIONS, sessionWindows: sessionWindows,
     sessionBoxes: sessionBoxes, periodLevels: periodLevels, Practice: Practice };
   root.CLCore = api;

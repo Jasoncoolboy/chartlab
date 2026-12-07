@@ -92,7 +92,7 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.9.0)
+## Workstation: a local TradingView-style desk (v0.10.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
@@ -109,14 +109,14 @@ with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_shortcut.
 
 Log: `workspace/launcher.log`. Switches for tests: `-Port`, `-Workspace`, `-Answer Yes|No|Cancel`, `-NoBrowser`.
 
-A local server charts **any of priceData's 33 symbols on any of 21 timeframes on demand**, and the page talks only to
+A local server charts **any of priceData's 33 symbols on any timeframe on demand** (the 26 in the menu, or any typed one), and the page talks only to
 it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
 are; the workstation can freeze a chart into one (**Export**). Plan, library benchmark and status:
 `docs/WORKSTATION_PLAN.md`.
 
 | | |
 |---|---|
-| **Data** | priceData only: FTMO BID, the clean years from 2022 (the price-verified FX pre-clean years on request, labelled). Native M1 M5 M15 M30 H1 H4 D1 W1 MN, plus MT5's M2 M3 M4 M6 M10 M12 M20 H2 H3 H6 H8 H12 built from M1 on the FTMO server clock (server-midnight grid). Scrolling pages bars in (3,000 a page, more when zoomed out, up to 100,000). A chart keeps 500,000 bars when it is alone on screen, 300,000 with two charts, 200,000 with up to four, 120,000 beyond (Settings > Data: up to 2 million; about 1 KB of browser memory a bar, measured); **Load all** (right-click) pulls a whole history that fits. The data badge carries priceData's verdict and ChartLab's M1 check. |
+| **Data** | priceData only: FTMO BID, the clean years from 2022 (the price-verified FX pre-clean years on request, labelled). Native M1 M5 M15 M30 H1 H4 D1 W1 MN, plus MT5's M2 M3 M4 M6 M10 M12 M20 H2 H3 H6 H8 H12 built from M1 on the FTMO server clock (server-midnight grid), and (v0.10.0) MN3 MN6 Y1 Y2 Y3 and any typed `M<n>` `H<n>` `D<n>` `W<n>` `MN<n>` `Y<n>` (`timeframes.py`: fixed anchors; minutes / hours restart at server midnight, `D<n>` counts trading days from a fixed Monday, calendar days for BTCUSD, `W<n>` weeks from a fixed Sunday, `MN<n>` months from year 0, `Y<n>` years divisible by n). Scrolling pages bars in (3,000 a page, more when zoomed out, up to 100,000). A chart keeps 500,000 bars when it is alone on screen, 300,000 with two charts, 200,000 with up to four, 120,000 beyond (Settings > Data: up to 2 million; about 1 KB of browser memory a bar, measured); **Load all** (right-click) pulls a whole history that fits. The data badge carries priceData's verdict and ChartLab's M1 check. |
 | **Charts** | candles, bars, hollow, Heikin Ashi, line, area · Lin / Log / % · MYT / UTC (UTC inside) · magnet (v0.8.1): weak (snaps within 20 px, Settings), strong (always), off; the crosshair and the drawing tools snap by one rule to the real BID open / high / low / close of the bar under the pointer (Heikin Ashi too), also while a tool is armed, where a ring marks the price the point will take; Ctrl flips it, Shift turns it off while placing |
 | **Look and View** | ⚙ settings: dark / light theme, background, candle colours, grid (vertical / horizontal / colour), crosshair style, font size, price scale left or right, **layer order** (v0.8.1: drawings behind the price by default or in front of it; indicator lines in front of the price by default or behind it; the crosshair always on top) and the weak magnet's reach; saved per window and shared with the other windows. **View** turns on and off: grid, drawings, indicators, session boxes, previous-period levels, alert lines, practice trades, the setup overlay, the watermark, the legend. Right-click a chart: alert at that price, a horizontal line, buy / sell limit or stop in replay, copy the price, reset the view, hide drawings / indicators / grid, screenshot (PNG), maximise, settings. **Alt+Enter** maximises the active chart of a layout. |
 | **Sessions and levels** | Tokyo, London and New York boxes (Sydney available) in each market's own local time, daylight saving included, on timeframes up to H1: the high-low of the bars that opened in the session; names, hours, zones and colours editable. Previous day / week / month high and low (PDH PDL, PWH PWL, PMH PML) on the FTMO server calendar (the day starts at 17:00 New York; W1 opens Sunday 00:00 server as MT5 builds it), up to H4 / D1 / W1. In replay both read only bars that opened before the cursor; a period counts once it has ended (node cut tests with a planted leak, page test against priceData's D1 / W1). |
@@ -133,16 +133,17 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Favourite tools** (v0.8.0) | a floating bar (drag it by its grip) with only your favourite tools. It starts with the essentials: trend line, horizontal line, horizontal ray, vertical line, rectangle, fib retracement, long / short position, text and price range. The ☆ / ★ beside every tool in the tool menus adds or removes it. The ★ button in the tool strip shows or hides the bar; right-click it for the list or "Back to the essentials". Kept in `layout.json` (`favTools`). |
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
 | **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
+| **Desk** (v0.10.0) | **timeframe box** (▾, or type a digit on a chart): `90`, `4h`, `2d`, `3w`, `3mn`, `1y`, MT5 names; recent custom ones kept; ☆ makes a timeframe a **favourite** on the top bar. **Symbol search** as you type (or type a letter on a chart). **Date range** in the status bar: 1D 5D 1M 3M 6M YTD 1Y 5Y All. **Countdown** to the bar's close under the last-price label of every live chart. **Data window** (side panel, Data): the bar and every indicator value under the crosshair. **Focus** (Shift+F or ⛶): only the charts; the top bar slides in from the top edge; Esc leaves; full screen only if Settings say so. |
 | **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
 
 Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del** remove the selected drawing · **Ctrl+Z / Ctrl+Y**
 · **/** indicators · **Shift+R** replay · **Space** play / pause · **Shift+→** step · **Shift+B / Shift+S** practice buy / sell
 · **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups · **← →** pan · **+ −** zoom · tools: **Alt+T** trend
 line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical line, **Alt+F** fib retracement,
-**Alt+Shift+R** rectangle.
+**Alt+Shift+R** rectangle · **a digit** the timeframe box · **a letter** symbol search · **Shift+F** Focus.
 
 API (JSON, times in UTC epoch seconds; HTTP/1.1 keep-alive): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1][&fmt=bin]`,
-`/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
+`/api/range`, `/api/bins` (replay; `heads`: each bin's part before the window), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
 `GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
 /api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
@@ -496,9 +497,23 @@ local fakes (no real message is sent). `test_live_feed.py` checks live mode on r
 - keep-alive, with unread request bodies never leaking into the next request;
 - the page's tail updates equal a full rebuild in three chart styles (planted controls), and cost a fraction of it.
 
-Speed: `python tests/bench_round5.py [server] [node] [page]` prints the timings in `CHANGELOG.md` 0.9.0.
+`test_timeframes.py` (v0.10.0) checks any timeframe on real priceData bars:
+- the fold equals an independent datetime reference (EURUSD, BTCUSD); a wrong anchor is caught (planted);
+- MT5's M2..H12 unchanged; D / W / MN / Y from their source equal the fold of M1;
+- cut tests: a later start or an earlier end never moves a boundary, the forming bin is not shown, a truncated
+  first bin is left out (control: it is a wrong bar);
+- the feed on the UTC axis, every replay minute in the bar that holds it, the bin heads, live splice and forming;
+- typed text and bar closes: the same in Python and core.js.
 
-The whole suite (296 tests) takes about 5 minutes.
+`test_round5_desk.py` (v0.10.0) drives the desk in headless Edge with real keys: typed timeframes, MN3 / MN6 / Y1 /
+Y2 / Y3 / D2 / W2 bar for bar against the feed, favourites across a reload, symbol search, the date range, the
+countdown, the data window against the chart's arrays, a replayed quarter and year as whole bars (control: without
+the head), Focus.
+
+Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes]` prints the timings in `CHANGELOG.md`
+0.9.0 and 0.10.0.
+
+The whole suite (325 tests) takes about 5 minutes.
 
 ## Documentation
 

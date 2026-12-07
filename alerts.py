@@ -66,7 +66,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .feeds import SECONDS
+from .feeds import seconds as tf_seconds
 
 CONDITIONS = {
     "cross": "crossing", "cross_up": "crossing up", "cross_down": "crossing down", "above": "at or above",
@@ -784,7 +784,7 @@ class AlertEngine:
         hi = len(fr.t)
         if tf != "M1":                       # only COMPLETE bars: the M1 data must reach past the bar's end
             data_end = int(m1.t[-1]) + 60 if len(m1.t) else 0
-            hi = int(np.searchsorted(fr.t, data_end - SECONDS.get(tf, 60), side="right"))
+            hi = int(np.searchsorted(fr.t, data_end - tf_seconds(tf), side="right"))
         if hi <= lo:
             return events + (self._check_forming(a, fr) if self._touch(a) else [])
         prev_t = int(fr.t[lo - 1]) if lo > 0 else None
@@ -872,9 +872,9 @@ class AlertEngine:
         what = (f"touched intrabar, M1 bar {fmt_time(bar_t, tz)} still forming: now {close:.{d}f} (high {high:.{d}f}, "
                 f"low {low:.{d}f} so far)" if intrabar else
                 f"{bar_tf} bar {fmt_time(bar_t, tz)}: close {close:.{d}f} (high {high:.{d}f}, low {low:.{d}f})")
-        late = live and not intrabar and _now() - (bar_t + SECONDS.get(bar_tf, 60)) > LATE_S
+        late = live and not intrabar and _now() - (bar_t + tf_seconds(bar_tf)) > LATE_S
         if late:
-            what += (f"\nLATE: this bar ended {int((_now() - bar_t - SECONDS.get(bar_tf, 60)) // 60)} min before ChartLab "
+            what += (f"\nLATE: this bar ended {int((_now() - bar_t - tf_seconds(bar_tf)) // 60)} min before ChartLab "
                      "saw it (the FTMO terminal was closed or the bar arrived late)")
         text = (f"ChartLab alert: {a['name']}\n{what}\n"
                 + (f"{a['message']}\n" if a.get("message") else "")

@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
+Round 5, Phase 3: the desk (plan §4.2, §4.5, §4.7). Owner, 2026-12-07: "3M 6M 1Y 2Y 3Y ... custom timeframes", "add
+favorite timeframes on the top bar", "a focus button", and the TradingView extras. Data integrity:
+`tests/test_timeframes.py` (an independent reference, planted wrong anchors, cut tests, live, replay) and
+`tests/test_round5_desk.py` (the page, every bar compared with the feed).
+
+| measured on this PC, 2026-12-07 (`python tests/bench_round5.py timeframes`) | time |
+|---|---|
+| fold EURUSD M1 (1,817,268 rows) to H2: MT5's `aggregate_m1` / the new `timeframes.build` (the same bars) | 203 / 189 ms |
+| fold M1 to M7 / D1 to D2 / MN to MN3 | 246 / 3.0 / 4.5 ms |
+| first open of EURUSD MN3 / Y1 / D2 / W2 (fresh feed, empty disk cache) | 146 / 77 / 99 / 63 ms |
+| first open of EURUSD H5 / M7 (built from M1, which is read first) | 336 / 346 ms |
+| the same from the disk cache, new feed: MN3 (with the catalogue read) / M7 | 70 / 18.5 ms |
+| replay bins MN3 + Y1 for 40 days of M1, with the heads / the heads alone | 28 / 0.6 ms |
+| Phase 2's figures re-run (cold M1 open, built H2, quotes, keep-alive, binary bars, core.js) | unchanged (within noise) |
+
+### Added
+
+- **Any timeframe** (`timeframes.py`): `M<n>` `H<n>` `D<n>` `W<n>` `MN<n>` `Y<n>`, built from priceData's M1, D1, W1 or
+  MN on the FTMO server clock. The anchors are fixed, so paging or pre-clean years never move a boundary:
+  - minutes and hours restart at each server midnight; a period that does not divide the day has a shorter last bar,
+    and the timeframe box says so;
+  - `D<n>` counts trading days from a fixed Monday, or calendar days for a symbol that trades at weekends (BTCUSD);
+  - `W<n>` counts weeks from a fixed Sunday;
+  - `MN<n>` counts months from year 0, so MN3 and MN6 are calendar quarters and halves;
+  - `Y<n>` starts on years divisible by n (Y2 on even years, Y3 on 2022, 2025).
+  The menu adds MN3, MN6, Y1, Y2 and Y3 (owner Q5). The fold equals an independent datetime reference on real EURUSD
+  and BTCUSD; MT5's built M2..H12 are unchanged bar for bar; D / W / MN / Y from their source equal the same fold of
+  M1. Live mode splices and forms them like any other timeframe.
+- **The timeframe box**: type `90`, `4h`, `2d`, `3w`, `3mn`, `3 months`, `1y` or an MT5 name. Every reading is listed
+  as you type, Enter takes the first, and a digit typed on a chart opens it. Recent custom timeframes are kept. Python
+  and core.js read typed text the same way (a parity test).
+- **Favourite timeframes**: a ☆ beside every timeframe in the menu; the starred ones make the top bar (default
+  M1 M5 M15 M30 H1 H4 D1 W1), saved with the layout.
+- **Symbol search as you type**: a letter typed on a chart opens it, recent symbols come first, arrows and Enter.
+- **Date-range bar** in the status bar: 1D 5D 1M 3M 6M YTD 1Y 5Y All set the active chart's timeframe and span,
+  ending at that timeframe's newest bar.
+- **Countdown to the bar's close** on every live chart, under the last-price label (TradingView's place) and in the
+  status bar. It is the server clock's close, the same as the Python fold's (a parity test on real bars across DST).
+- **Data window** (side panel, Data): the bar under the crosshair (open, high, low, close, change, range, body, tick
+  volume, its open and close times) and every indicator value.
+- **Focus mode**: Shift+F or ⛶ shows only the charts and the favourite tools; the top bar slides in from the top
+  edge; Esc leaves. Each window remembers it. Browser full screen only when Settings ask (off by default, owner Q10).
+- `/api/bins` returns `heads`: the part of each timeframe's bin before the first M1 sent. A forming MN3 or Y1 bar in
+  replay is the whole bar, not the 33 days of M1 a replay buffer holds (a page test against the feed's M1; control:
+  without the head the open differs).
+
+### Fixed
+
+- The page read any timeframe it did not know as one month, and MN3 as 60 seconds (`tfSec`).
+- The favourite tools bar opened on top of the first chart's legend; it now starts at the top centre.
+
+### Not done, and why
+
+- Symbol categories in the search wait for Phase 4's catalogue (priceData P-1).
+- Without `--live`, MN3 / Y1 show complete bars only, as every native frame does: priceData has no forming bar. With
+  `--live` (the launcher's mode) the forming quarter or year is drawn from its whole M1.
 ## [0.9.0] - 2026-12-07
 
 Round 5, Phase 2: speed (plan §3.2). Owner, 2026-12-07: "make sure do tests and check code efficiency and time taken

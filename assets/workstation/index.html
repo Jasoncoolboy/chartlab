@@ -12,11 +12,10 @@
   <header id="top">
     <div class="brand" title="ChartLab Workstation"><span class="lg">CL</span></div>
     <div class="grp">
-      <input id="symIn" list="symList" spellcheck="false" autocomplete="off" title="Symbol of the active chart (type, Enter)">
-      <datalist id="symList"></datalist>
+      <input id="symIn" spellcheck="false" autocomplete="off" title="Symbol of the active chart: type to search (or type a letter on a chart), Enter">
     </div>
     <div class="grp" id="tfQuick"></div>
-    <button class="tb" id="tfMore" title="Every timeframe">&#9662;</button>
+    <button class="tb" id="tfMore" title="Every timeframe, or type one: 90, 4h, 2d, 3w, 3mn, 1y (or type a digit on a chart)">&#9662;</button>
     <span class="sep"></span>
     <div class="grp seg" id="styleSeg" title="Chart style">
       <button class="tb" data-style="candles" title="Candles">Candles</button>
@@ -48,9 +47,11 @@
     <button class="tb" id="btnExport" title="Freeze this chart as a static ChartLab page">Export</button>
     <button class="tb" id="btnShot" title="Screenshot of the active chart (PNG)">&#128247;</button>
     <button class="tb" id="btnWindow" title="Open another synced window (second screen)">New window</button>
+    <button class="tb" id="btnFocus" title="Focus mode: only the charts (Shift+F; Esc leaves)">&#9974;</button>
     <button class="tb" id="btnSettings" title="Chart settings: theme, colours, grid, crosshair, sessions, levels, data">&#9881;</button>
     <button class="tb" id="btnHelp" title="Keys and notes">?</button>
   </header>
+  <div id="focusHot" title="Show the top bar"></div>
   <div id="termBanner" class="hide"></div>
   <div id="main">
     <nav id="tools"></nav>
@@ -63,6 +64,7 @@
         <button class="tab" data-side="objects">Objects</button>
         <button class="tab" data-side="trade" title="Practice trades in replay">Trade</button>
         <button class="tab" data-side="alerts">Alerts</button>
+        <button class="tab" data-side="data" title="Data window: the bar and indicator values under the crosshair">Data</button>
         <button class="tab" data-side="close" title="Hide the panel">&raquo;</button>
       </div>
       <div class="sidebody" id="sideWatch"></div>
@@ -75,6 +77,7 @@
       <div class="sidebody" id="sideObjects"></div>
       <div class="sidebody" id="sideTrade"></div>
       <div class="sidebody" id="sideAlerts"></div>
+      <div class="sidebody" id="sideData"></div>
     </aside>
   </div>
   <div id="replayBar" class="hide">
@@ -105,10 +108,12 @@
     <button class="tb" id="rpExit">Exit replay</button>
   </div>
   <footer id="status">
+    <span id="rangeBar" class="grp" title="Date range: the timeframe and span TradingView's buttons show"></span>
     <span id="stCell"></span>
     <span id="stBar"></span>
     <span class="flex"></span>
     <span id="stMsg"></span>
+    <span id="stCount" class="badge hide"></span>
     <span id="stSave" class="badge" title="Saving">&#10003; Saved</span>
     <span id="stLive" class="badge hide"></span>
     <span id="stNotes" class="badge hide" title="Data notes"></span>
@@ -116,10 +121,12 @@
   </footer>
 </div>
 <div id="pop" class="hide"></div>
+<div id="symDrop" class="hide"></div>
 <div id="modal" class="hide"><div class="box"><div class="mh"><b id="mTitle"></b><span class="flex"></span><button class="x" id="mClose">&times;</button></div><div id="mBody"></div></div></div>
 <script src="/ws/lib/lightweight-charts-5.3.0.standalone.production.js"></script>
 <script src="/ws/lib/lightweight-charts-drawing-0.11.2.umd.js"></script>
 <script src="/ws/core.js"></script>
+<script src="/ws/desk.js"></script>
 <script src="/ws/app.js"></script>
 </body>
 </html>

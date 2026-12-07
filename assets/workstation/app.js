@@ -28,8 +28,8 @@
   var LEVEL_MAX_TF = { D1: 4 * 3600, W1: 86400, MN: 7 * 86400 };     // a level shows on timeframes up to this
   var SHOW = [["grid", "Grid"], ["drawings", "Drawings"], ["indicators", "Indicators"], ["sessions", "Session boxes"],
     ["levels", "Previous day / week / month high-low"], ["alerts", "Alert lines"], ["trades", "Practice trades"],
-    ["setups", "Setup overlay"], ["watermark", "Watermark"], ["legend", "Legend (OHLC, indicators)"], ["favbar", "Favourite tools bar"]];
-  var QUICK = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"];
+    ["setups", "Setup overlay"], ["watermark", "Watermark"], ["legend", "Legend (OHLC, indicators)"], ["favbar", "Favourite tools bar"],
+    ["countdown", "Countdown to the bar's close (live)"]];
   var PAL = ["#2962ff", "#f7a21b", "#e91e63", "#00bcd4", "#9c27b0", "#8bc34a", "#ff5722", "#795548"];
   var STYLES = ["candles", "bars", "hollow", "heikin", "line", "area"];
   var LAYOUTS = {
@@ -89,11 +89,11 @@
   }
   function lookDefaults() {
     return { theme: "dark", up: "#26a69a", down: "#ef5350", bg: "", gridV: true, gridH: true, gridColor: "",
-      crossStyle: 3, font: 11, scaleSide: "right", drawOrder: "back", indOrder: "front", magnetPx: MAGNET_PX };
+      crossStyle: 3, font: 11, scaleSide: "right", drawOrder: "back", indOrder: "front", magnetPx: MAGNET_PX, focusFull: false };
   }
   function showDefaults() {
     return { grid: true, drawings: true, indicators: true, sessions: false, levels: false, alerts: true, trades: true,
-      setups: true, watermark: true, legend: true, favbar: true };
+      setups: true, watermark: true, legend: true, favbar: true, countdown: true };
   }
   function theme() { return THEMES[S.look.theme] || THEMES.dark; }
   function hexA(hex, a) {
@@ -129,10 +129,7 @@
     var m = $("stMsg"); m.textContent = msg; m.style.color = warn ? "var(--warn)" : "";
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { m.textContent = ""; }, warn ? 9000 : 4000);
   }
-  function tfSec(tf) {
-    var n = parseInt(tf.slice(1), 10) || 1, u = tf.charAt(0);
-    return u === "M" && tf !== "MN" ? n * 60 : u === "H" ? n * 3600 : u === "D" ? n * 86400 : u === "W" ? n * 604800 : 2592000;
-  }
+  function tfSec(tf) { return C.tfSeconds(tf); }     // any timeframe (round 5: MN3 had read as 60 s)
   function digitsOf(sym) { var s = SYMS[sym]; return s && s.digits != null ? s.digits : 5; }
   function fmtP(v, sym) { return v == null || !isFinite(v) ? "—" : Number(v).toFixed(digitsOf(sym)); }
   function priceFormat(sym) { var d = digitsOf(sym); return { type: "price", precision: d, minMove: Math.pow(10, -d) }; }
@@ -268,7 +265,12 @@
       x.onclick = function () { var c = activeCell(); arm(c && c.dm.tool() === x.dataset.k ? null : x.dataset.k); };
     });
     b.querySelector(".x").onclick = function () { toggleShow("favbar", false); };
-    var p = S.favPos; if (p) { b.style.left = p.x + "px"; b.style.top = p.y + "px"; }
+    var p = S.favPos;
+    if (p) { b.style.left = p.x + "px"; b.style.top = p.y + "px"; }
+    else if (!b.classList.contains("hide")) {        // not moved yet: top centre, clear of the first chart's legend
+      var mw = $("main").clientWidth, bw = b.offsetWidth;
+      b.style.left = Math.max(48, Math.round((mw - bw) / 2)) + "px"; b.style.top = "6px";
+    }
     b.querySelector(".grip").onmousedown = function (e) {
       e.preventDefault();
       var m = $("main").getBoundingClientRect(), r = b.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
@@ -499,7 +501,7 @@
     return api(this.url(q)).then(function (j) {
       if (ver !== self.ver) return;
       self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; self.liveForm = null; self.liveRev = j.rev != null ? j.rev : null;
-      self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built;
+      self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built; self.src = j.source || "M1";
       self.total = j.total;
       self.series.applyOptions({ priceFormat: priceFormat(self.cfg.symbol) });
       self.lv = { D1: null, W1: null, MN: null };
@@ -702,7 +704,7 @@
     var B = this.B, n = B.t.length, sym = this.cfg.symbol, self = this;
     var i = idx == null ? n - 1 : idx;
     var h = "<div class='l1'><span class='sy' title='Change symbol'>" + esc(sym) + "</span><span class='tf' title='Change timeframe'>" + esc(this.cfg.tf) +
-      "</span><span class='src'>" + (this.built ? "built from M1 · " : "") + "FTMO BID" + (R ? " · REPLAY" : this.isLive() ? " · <b class='lv'>LIVE</b>" : "") + "</span>" +
+      "</span><span class='src'>" + (this.built ? "built from " + esc(this.src || "M1") + " · " : "") + "FTMO BID" + (R ? " · REPLAY" : this.isLive() ? " · <b class='lv'>LIVE</b>" : "") + "</span>" +
       (cells.length > 1 ? "<a class='mx' title='Maximise / restore this chart (Alt+Enter)'>" + (S.max === this.index ? "❐" : "⛶") + "</a>" : "") + "</div>";
     if (!S.show.legend) i = -1;
     if (i >= 0 && i < n) {
@@ -723,7 +725,8 @@
     });
     this.legend.innerHTML = h;
     this.legend.querySelector(".sy").onclick = function () { setActive(self.index); $("symIn").focus(); $("symIn").select(); };
-    this.legend.querySelector(".tf").onclick = function (e) { setActive(self.index); tfMenu(e.target); };
+    this.legend.querySelector(".tf").onclick = function (e) { setActive(self.index); DESK.tfMenu(e.target); };
+    if (DESK && this === activeCell()) DESK.dataWindow(this, idx);
     var mx = this.legend.querySelector(".mx"); if (mx) mx.onclick = function () { toggleMax(self.index); };
     Array.prototype.forEach.call(this.legend.querySelectorAll(".ind a"), function (a) {
       a.onclick = function () {
@@ -1175,14 +1178,14 @@
 
   Cell.prototype.setSymbol = function (sym) {
     if (!SYMS[sym]) { toast("unknown symbol " + sym, true); return; }
-    if (SYMS[sym].timeframes.indexOf(this.cfg.tf) < 0) this.cfg.tf = "H1";
+    if (!DESK.allowed(sym, this.cfg.tf)) this.cfg.tf = "H1";
     this.cfg.symbol = sym; this.setup = this.setup && this.setup.symbol === sym ? this.setup : null;
     loadCosts(sym);
     if (R) { replayAddCell(this); } else this.load(null);
     scheduleSave(); paintHeader();
   };
   Cell.prototype.setTF = function (tf) {
-    if (SYMS[this.cfg.symbol].timeframes.indexOf(tf) < 0) { toast(this.cfg.symbol + " has no " + tf, true); return; }
+    if (!DESK.allowed(this.cfg.symbol, tf)) { toast(this.cfg.symbol + " has no " + tf, true); return; }
     var v = this.visibleUtc(); this.cfg.tf = tf;
     if (R) { replayAddCell(this); }
     else if (v) { var mid = (v.from + v.to) / 2, half = Math.max((v.to - v.from) / 2, 30 * tfSec(tf));
@@ -1269,12 +1272,7 @@
   function paintHeader() {
     var c = activeCell(); if (!c) return;
     if (document.activeElement !== $("symIn")) $("symIn").value = c.cfg.symbol;
-    var q = $("tfQuick"); q.innerHTML = "";
-    var tfs = (SYMS[c.cfg.symbol] || {}).timeframes || QUICK;
-    QUICK.concat(QUICK.indexOf(c.cfg.tf) < 0 ? [c.cfg.tf] : []).forEach(function (tf) {
-      if (tfs.indexOf(tf) < 0) return;
-      var b = el("button", "tb" + (tf === c.cfg.tf ? " on" : ""), tf); b.onclick = function () { c.setTF(tf); }; q.appendChild(b);
-    });
+    DESK.paintTfBar(c);
     seg("styleSeg", "style", c.cfg.style); seg("scaleSeg", "scale", String(c.cfg.scale || 0)); seg("tzSeg", "tz", S.tz);
     paintStatus();
     var wl = document.querySelectorAll(".wl");
@@ -1367,16 +1365,6 @@
     p.style.left = Math.min(x, innerWidth - w - 6) + "px"; p.style.top = Math.min(y, innerHeight - h - 6) + "px";
   }
   function hidePop() { $("pop").classList.add("hide"); }
-  function tfMenu(anchor) {
-    var c = activeCell(), r = anchor.getBoundingClientRect(), tfs = SYMS[c.cfg.symbol].timeframes, items = [];
-    GROUPS.forEach(function (g) {
-      var list = g[1].filter(function (tf) { return tfs.indexOf(tf) >= 0; }); if (!list.length) return;
-      items.push({ html: "<div class='hd'>" + g[0] + "</div><div class='tfrow'>" + list.map(function (tf) {
-        return "<button class='tb" + (tf === c.cfg.tf ? " on" : "") + "' data-tf='" + tf + "'>" + tf + "</button>"; }).join("") + "</div>",
-        bind: function (w) { Array.prototype.forEach.call(w.querySelectorAll("button"), function (b) { b.onclick = function () { hidePop(); c.setTF(b.dataset.tf); }; }); } });
-    });
-    popup(r.left, r.bottom + 4, items);
-  }
 
   // ------------------------------------------------------------------ side panel
   function buildSide() {
@@ -1394,7 +1382,9 @@
     $("sideWatch").classList.toggle("on", S.side === "watch"); $("sideSetups").classList.toggle("on", S.side === "setups");
     $("sideObjects").classList.toggle("on", S.side === "objects");
     $("sideTrade").classList.toggle("on", S.side === "trade"); $("sideAlerts").classList.toggle("on", S.side === "alerts");
-    if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects();
+    $("sideData").classList.toggle("on", S.side === "data");
+    if (S.side === "data") { var ac = activeCell(); if (ac) DESK.dataWindow(ac, null); }
+    else if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects();
     else if (S.side === "trade") paintPractice(); else if (S.side === "alerts") { paintAlerts(); refreshAlerts(); }
     else loadSetupFiles();
   }
@@ -1498,7 +1488,7 @@
     var s = SETUPS.list[k]; if (!s) return;
     SETUPS.cur = k; paintSetups();
     var c = activeCell();
-    if (s.tf && SYMS[s.symbol || c.cfg.symbol] && SYMS[s.symbol || c.cfg.symbol].timeframes.indexOf(s.tf) >= 0 && c.cfg.tf !== s.tf && !c.cfg.keepTf) c.cfg.tf = s.tf;
+    if (s.tf && SYMS[s.symbol || c.cfg.symbol] && DESK.allowed(s.symbol || c.cfg.symbol, s.tf) && c.cfg.tf !== s.tf && !c.cfg.keepTf) c.cfg.tf = s.tf;
     if (s.symbol) loadCosts(s.symbol);
     var r = document.querySelector(".su.cur"); if (r) r.scrollIntoView({ block: "nearest" });
     return c.showSetup(s).then(function () { scheduleSave(); paintHeader(); });
@@ -1656,10 +1646,12 @@
       ["Shift+B / Shift+S", "replay: practice buy / sell (Trade tab)"], ["Alt+A", "new alert"], ["Alt+Enter", "maximise / restore the active chart"],
       ["Right-click", "alert at a price, line, orders in replay, screenshot, show / hide"],
       ["Space", "replay: play / pause"], ["Shift+→", "replay: one step"], ["[ and ]", "previous / next setup"], ["← →", "pan one bar"],
-      ["+ / −", "zoom"], ["Shift (drawing)", "45° / square, magnet off"], ["Ctrl (drawing)", "invert the magnet; Ctrl+drag clones"]].map(function (k) {
+      ["+ / −", "zoom"], ["Shift (drawing)", "45° / square, magnet off"], ["Ctrl (drawing)", "invert the magnet; Ctrl+drag clones"],
+      ["a digit", "the timeframe box: 90, 4h, 2d, 3w, 3mn, 1y (Enter)"], ["a letter", "symbol search (arrows, Enter)"],
+      ["Shift+F", "Focus mode: only the charts (Esc leaves; full screen in Settings)"]].map(function (k) {
       return "<b>" + k[0] + "</b><span>" + k[1] + "</span>"; }).join("") + "</div>" +
-      "<p class='muted'>Bars: priceData only (FTMO BID, server clock converted to UTC), the verified-clean years from 2022. Built timeframes (M2..H12) are " +
-      "binned from M1 on the FTMO server clock. A chart is a picture, not evidence: nothing here checks a system for look-ahead.</p>" +
+      "<p class='muted'>Bars: priceData only (FTMO BID, server clock converted to UTC), the verified-clean years from 2022. Built timeframes (M2..H12, and any " +
+      "typed one: M7, H5, D2, W2, MN3, Y1, ...) are binned from priceData's M1 / D1 / W1 / MN on the FTMO server clock, on fixed anchors. A chart is a picture, not evidence: nothing here checks a system for look-ahead.</p>" +
       "<p class='muted'>Drawings: workspace/drawings/&lt;SYMBOL&gt;.json (UTC). Setups: workspace/setups/*.json. Exports: workspace/exports/. " +
       "Position tools add the net R after priceData's FTMO costs (market entry: the target pays 1 market fill, the stop 2).</p>" +
       "<p class='muted'>Alerts are checked by the server on priceData M1 BID bars, so they fire when priceData gets the bar " +
@@ -1720,7 +1712,8 @@
     if (b && tfs.every(function (tf) { return b.bins[tf]; }) && b.from <= cur - back && b.to >= cur + DAY) return Promise.resolve(b);
     var from = cur - back, to = cur + 7 * DAY;
     var p = api(binsUrl(sym, tfs, from, to)).then(function (j) {
-      var nb = { sym: sym, tfs: tfs, from: from, to: to, m: { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }, bins: j.bins };
+      var nb = { sym: sym, tfs: tfs, from: from, to: to, m: { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }, bins: j.bins,
+        heads: j.heads || {} };
       if (R && R.gen === gen) R.buf[sym] = nb;
       return nb;
     }, function (e) { if (R && R.buf[sym] === p) delete R.buf[sym]; throw e; });
@@ -1752,7 +1745,8 @@
         c.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; c.moreOld = j.more; c.moreNew = false;
         var first = k;
         while (first > 0 && bins[first - 1] === formingOpen) first--;
-        c.fold = { folder: new C.Folder(m, bins), next: first < 0 ? 0 : first, buf: b };
+        // a bar that began before the buffer (MN3, Y1: longer than its 33 days) starts from the server's head of it
+        c.fold = { folder: new C.Folder(m, bins, first <= 0 ? b.heads[tf] : null), next: first < 0 ? 0 : first, buf: b };
         replayAdvanceCell(c, cur);
         c.series.applyOptions({ priceFormat: priceFormat(c.cfg.symbol) });
         c.setData(false); c.drawSetup(); c.showLatestReplay();
@@ -2391,6 +2385,8 @@
       "<b class='sh' id='sLayer'>Layer order and magnet</b><span class='muted small'>The crosshair always stays on top.</span>" +
       "<span>Drawings</span><select id='sDraw'><option value='back'>behind the price (candles in front)</option><option value='front'>in front of the price</option></select>" +
       "<span>Indicator lines</span><select id='sIndO'><option value='front'>in front of the price</option><option value='back'>behind the price</option></select>" +
+      "<b class='sh'>Focus mode</b><span class='muted small'>Shift+F: only the charts; Esc leaves.</span>" +
+      "<span>Full screen</span><label class='ck'><input type='checkbox' id='sFull'" + (k.focusFull ? " checked" : "") + "> also go full screen (the browser's own)</label>" +
       "<span>Weak magnet reach</span><span><input id='sMag' type='number' min='4' max='80' value='" + magnetPx() + "' style='width:60px'> px <span class='muted small'>" +
       "snaps to the nearest open / high / low / close within this distance (strong: always); hold Ctrl to flip it</span></span>" +
       "<b class='sh' id='sSess'>Sessions</b><span class='muted small'>Boxes on timeframes up to H1, in each market's own local time (DST included).</span>" +
@@ -2422,7 +2418,8 @@
       S.look = { theme: $("sTheme").value, up: $("sUp").value, down: $("sDn").value, bg: bgReset || $("sBg").value === th.bg ? "" : $("sBg").value,
         gridV: $("sGv").checked, gridH: $("sGh").checked, gridColor: gcReset || $("sGc").value === th.grid ? "" : $("sGc").value,
         crossStyle: +$("sCross").value, font: Math.max(9, Math.min(16, +$("sFont").value || 11)), scaleSide: $("sSide").value,
-        drawOrder: $("sDraw").value, indOrder: $("sIndO").value, magnetPx: Math.max(4, Math.min(80, Math.round(+$("sMag").value) || MAGNET_PX)) };
+        drawOrder: $("sDraw").value, indOrder: $("sIndO").value, magnetPx: Math.max(4, Math.min(80, Math.round(+$("sMag").value) || MAGNET_PX)),
+        focusFull: $("sFull").checked };
       Array.prototype.forEach.call(document.querySelectorAll("#mBody [data-s]"), function (e) {
         var x = S.sessions[+e.dataset.s]; x[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value;
       });
@@ -2519,9 +2516,7 @@
 
   // ------------------------------------------------------------------ keys and wiring
   function bind() {
-    $("symIn").onkeydown = function (e) { if (e.key === "Enter") { pickSymbol($("symIn").value); $("symIn").blur(); } else if (e.key === "Escape") { $("symIn").blur(); paintHeader(); } };
-    $("symIn").onchange = function () { if (SYMS[$("symIn").value.toUpperCase()]) pickSymbol($("symIn").value); };
-    $("tfMore").onclick = function () { tfMenu($("tfMore")); };
+    $("tfMore").onclick = function () { DESK.tfMenu($("tfMore")); };
     Array.prototype.forEach.call(document.querySelectorAll("#styleSeg button"), function (b) {
       b.onclick = function () { var c = activeCell(); c.cfg.style = b.dataset.style; c.makeSeries(); syncLook(c, "style"); paintHeader(); scheduleSave(); };
     });
@@ -2560,6 +2555,8 @@
     window.addEventListener("keydown", function (e) {
       if (isTyping(e)) return;
       var c = activeCell(), k = e.key, mod = e.ctrlKey || e.metaKey;
+      if (!$("modal").classList.contains("hide")) { if (k === "Escape") closeModal(); return; }
+      if (DESK.onKey(e)) { e.preventDefault(); return; }
       if (k === "Escape") { hidePop(); closeModal(); if (c.dm.tool()) { c.dm.cancelPending(); c.dm.setTool(null); } else c.dm.select([]); paintTools(null); return; }
       if ((k === "Delete" || k === "Backspace") && c.dm.selection().length) { c.dm.selection().slice().forEach(function (id) { var d = c.dm.get(id); if (d && !d.locked) c.dm.remove(id); }); e.preventDefault(); return; }
       if (mod && (k === "z" || k === "Z")) { c.undoStep(!e.shiftKey); e.preventDefault(); return; }
@@ -2637,13 +2634,24 @@
       "\nDisplay and alerts only - never a tested or quoted number.";
   }
 
+  // ------------------------------------------------------------------ the desk (desk.js, round 5 Phase 3)
+  var DESK = null;
+  /** What desk.js may use: getters for state that boot replaces (S, SYMLIST), the page's helpers. */
+  function deskContext() {
+    return { C: C, $: $, el: el, esc: esc, S: function () { return S; }, SYMS: SYMS, SYMLIST: function () { return SYMLIST; },
+      GROUPS: function () { return GROUPS || []; }, activeCell: activeCell, popup: popup, hidePop: hidePop, toast: toast,
+      scheduleSave: scheduleSave, paintHeader: paintHeader, pickSymbol: pickSymbol, fmtP: fmtP,
+      fmtTime: function (t) { return C.fmtTime(t, OFF); }, replaying: function () { return !!R; }, cells: function () { return cells; },
+      relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); } };
+  }
+
   // ------------------------------------------------------------------ boot
   function boot() {
     if (!L || !DR || !C) { document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>A library failed to load (assets/workstation/lib).</p>"; return; }
     Promise.all([api("/api/info"), api("/api/symbols"), api("/api/layout").catch(function () { return { layout: null }; })]).then(function (r) {
       INFO = r[0]; GROUPS = INFO.groups; SYMLIST = r[1].symbols;
       SYMLIST.forEach(function (s) { SYMS[s.symbol] = s; });
-      $("symList").innerHTML = SYMLIST.map(function (s) { return "<option value='" + s.symbol + "'>"; }).join("");
+      DESK = window.ChartLabDesk.install(deskContext());
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
       LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
@@ -2660,11 +2668,11 @@
           sessions: Array.isArray(saved.sessions) && saved.sessions.length ? saved.sessions : d0.sessions });
       }
       if (QS.get("tz") && C.TZ[QS.get("tz").toUpperCase()] !== undefined) S.tz = QS.get("tz").toUpperCase();
-      if (QS.get("symbol") && SYMS[QS.get("symbol").toUpperCase()]) { S.layout = "1"; S.cells = [cellCfg(QS.get("symbol").toUpperCase(), (QS.get("tf") || "H1").toUpperCase())]; S.active = 0; }
-      S.cells.forEach(function (c) { if (!SYMS[c.symbol]) c.symbol = "EURUSD"; if (SYMS[c.symbol].timeframes.indexOf(c.tf) < 0) c.tf = "H1"; if (STYLES.indexOf(c.style) < 0) c.style = "candles"; c.inds = c.inds || []; });
+      if (QS.get("symbol") && SYMS[QS.get("symbol").toUpperCase()]) { S.layout = "1"; S.cells = [cellCfg(QS.get("symbol").toUpperCase(), (C.tfCanonical(QS.get("tf") || "H1") || "H1"))]; S.active = 0; }
+      S.cells.forEach(function (c) { if (!SYMS[c.symbol]) c.symbol = "EURUSD"; if (!DESK.allowed(c.symbol, c.tf)) c.tf = "H1"; if (STYLES.indexOf(c.style) < 0) c.style = "candles"; c.inds = c.inds || []; });
       OFF = C.TZ[S.tz] || 0;
       document.body.classList.toggle("light", S.look.theme === "light");
-      buildTools(); buildSide(); bind(); buildGrid(); paintMax(); paintFavBar(); paintSave();
+      buildTools(); buildSide(); bind(); DESK.start(); buildGrid(); paintMax(); paintFavBar(); paintSave();
       api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
       pollAlerts();
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
@@ -2699,9 +2707,14 @@
         save: { pending: Object.keys(SAVE.pending), failed: Object.assign({}, SAVE.failed), inflight: SAVE.inflight, unsaved: unsavedCount(),
           badge: $("stSave").textContent },
         fav: FAV.slice(), favBar: !$("favBar").classList.contains("hide"), favButtons: Array.prototype.map.call($("favBar").querySelectorAll("button[data-k]"), function (b) { return b.dataset.k; }),
-        tool: activeCell() && activeCell().dm ? activeCell().dm.tool() : null };
+        tool: activeCell() && activeCell().dm ? activeCell().dm.tool() : null,
+        desk: { tfFav: DESK ? DESK.favs() : null, tfRecent: S.tfRecent || [], symRecent: S.symRecent || [], focus: DESK ? DESK.focused() : false,
+          tfBar: Array.prototype.map.call($("tfQuick").querySelectorAll("button"), function (b) { return b.dataset.tf; }),
+          countdown: DESK ? DESK.countdown() : null, range: DESK ? DESK.lastRange || null : null,
+          data: $("sideData").classList.contains("on") ? $("sideData").innerText : null } };
     },
     placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
+    desk: function () { return DESK; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },
