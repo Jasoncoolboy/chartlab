@@ -297,3 +297,54 @@ test("the magnet: the bar containing t, its nearest O/H/L/C within the reach, fa
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.ok(ms / 20000 < 0.05, `${(ms / 20000).toFixed(4)} ms a lookup`);
 });
+
+// ---- round 5, Phase 2: the O(n) rolling maths equal the plain loops they replaced (100,000 bars, three price levels)
+function naiveWma(a, n) { const d = n * (n + 1) / 2; return a.map((_, i) => { if (i < n - 1) return null; let s = 0; for (let j = 0; j < n; j++) s += a[i - j] * (n - j); return s / d; }); }
+function naiveSd(a, n, m) { return a.map((_, i) => { if (m[i] === null) return null; let s = 0; for (let j = i - n + 1; j <= i; j++) s += (a[j] - m[i]) ** 2; return Math.sqrt(s / n); }); }
+function naiveExt(a, n, hi) { return a.map((_, i) => { if (i < n - 1) return null; let m = hi ? -Infinity : Infinity; for (let j = i - n + 1; j <= i; j++) m = hi ? Math.max(m, a[j]) : Math.min(m, a[j]); return m; }); }
+function scaled(b, k) { return b.c.map((x) => +(x * k).toFixed(5)); }
+
+test("O(n) wma / stdev / highest / lowest = the plain loops, 100,000 bars at 1.1, 150 and 95,000", () => {
+  const b = walk(100000, 9);
+  for (const k of [1, 136, 86000]) {
+    const a = scaled(b, k), scale = Math.max(...a);
+    for (const n of [2, 20, 50, 200]) {
+      const w = C.wma(a, n), wr = naiveWma(a, n);
+      const m = C.sma(a, n), sd = C.stdev(a, n, m), sr = naiveSd(a, n, m);
+      const hh = C.highest(a, n), hr = naiveExt(a, n, true), ll = C.lowest(a, n), lr = naiveExt(a, n, false);
+      let worstW = 0, worstS = 0;
+      for (let i = 0; i < a.length; i++) {
+        assert.equal(w[i] === null, wr[i] === null); assert.equal(sd[i] === null, sr[i] === null);
+        if (wr[i] !== null) worstW = Math.max(worstW, Math.abs(w[i] - wr[i]));
+        if (sr[i] !== null) worstS = Math.max(worstS, Math.abs(sd[i] - sr[i]));
+        assert.equal(hh[i], hr[i]); assert.equal(ll[i], lr[i]);      // exact
+      }
+      assert.ok(worstW <= 1e-12 * scale, `wma n=${n} x${k}: ${worstW}`);
+      assert.ok(worstS <= 1e-9 * scale, `stdev n=${n} x${k}: ${worstS}`);
+    }
+  }
+});
+
+test("decodeBin reads the server's binary bars (header, 8-byte aligned float64 arrays, nested bins)", () => {
+  const head = Buffer.from(JSON.stringify({ symbol: "EURUSD", count: 3, arrays: [["t", 3], ["c", 3], ["bins.H1", 3]] }));
+  const pad = (8 - ((4 + head.length) % 8)) % 8, hl = head.length + pad;
+  const buf = new ArrayBuffer(4 + hl + 9 * 8), dv = new DataView(buf);
+  dv.setUint32(0, hl, true);
+  new Uint8Array(buf, 4, hl).set(Buffer.concat([head, Buffer.alloc(pad, 32)]));
+  const vals = [1700000000, 1700000060, 1700000120, 1.08001, 1.0799999999999998, 1.08, 1699999200, 1699999200, 1700002800];
+  vals.forEach((v, i) => dv.setFloat64(4 + hl + 8 * i, v, true));
+  const j = C.decodeBin(buf);
+  assert.deepEqual(j, { symbol: "EURUSD", count: 3, t: vals.slice(0, 3), c: vals.slice(3, 6), bins: { H1: vals.slice(6) } });
+  assert.throws(() => C.decodeBin(buf.slice(0, buf.byteLength - 8)), /past the end/);
+});
+
+test("one-pass RSI = the two-array rma version, bit for bit", () => {
+  const b = walk(20000, 3);
+  for (const n of [1, 2, 14, 50]) {
+    const a = b.c, up = [null], dn = [null];
+    for (let i = 1; i < a.length; i++) { const d = a[i] - a[i - 1]; up.push(Math.max(d, 0)); dn.push(Math.max(-d, 0)); }
+    const ru = C.rma(up, n), rd = C.rma(dn, n);
+    const ref = a.map((_, k) => ru[k] === null || rd[k] === null ? null : rd[k] === 0 ? 100 : ru[k] === 0 ? 0 : 100 - 100 / (1 + ru[k] / rd[k]));
+    assert.deepEqual(C.rsi(a, n), ref, `n=${n}`);
+  }
+});
