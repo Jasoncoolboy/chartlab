@@ -348,3 +348,74 @@ test("one-pass RSI = the two-array rma version, bit for bit", () => {
     assert.deepEqual(C.rsi(a, n), ref, `n=${n}`);
   }
 });
+
+// ---------------------------------------------------------------- round 5 Phase 3: the desk
+test("tfParse / tfCanonical / tfLabel: typed text to timeframes (Python parity is in test_timeframes.py)", () => {
+  assert.deepEqual(C.tfParse("90"), ["M90", "D90", "W90", "MN90"]);
+  assert.deepEqual(C.tfParse("4h"), ["H4"]);
+  assert.deepEqual(C.tfParse("3 months"), ["MN3"]);
+  assert.deepEqual(C.tfParse("1y"), ["Y1"]);
+  assert.deepEqual(C.tfParse("60"), ["H1", "D60", "W60", "Y5"]);
+  assert.deepEqual(C.tfParse("abc"), []);
+  assert.equal(C.tfCanonical("M240"), "H4");
+  assert.equal(C.tfCanonical("MN12"), "Y1");
+  assert.equal(C.tfCanonical("MN1"), "MN");
+  assert.equal(C.tfCanonical("H30"), null);
+  assert.equal(C.tfLabel("MN3"), "3 months");
+  assert.equal(C.tfSeconds("MN3"), 3 * 30 * 86400);   // the page had read MN3 as 60 s
+  assert.equal(C.tfSeconds("H4"), 14400);
+});
+
+test("barEnd: the bar's close on the server clock (DST both sides), shorter last bar of the day", () => {
+  const utc = (s) => Date.parse(s) / 1000;
+  // EURUSD H5 at server 20:00 (winter: UTC+2) ends at server midnight, not 01:00
+  assert.equal(C.barEnd(utc("2026-01-14T18:00:00Z"), "H5"), utc("2026-01-14T22:00:00Z"));
+  assert.equal(C.barEnd(utc("2026-01-14T08:00:00Z"), "H5"), utc("2026-01-14T13:00:00Z"));
+  // D1 in summer (server UTC+3)
+  assert.equal(C.barEnd(utc("2026-07-14T21:00:00Z"), "D1"), utc("2026-07-15T21:00:00Z"));
+  // a quarter opening in winter and closing in summer: server 2026-01-01 00:00 -> 2026-04-01 00:00
+  assert.equal(C.barEnd(utc("2025-12-31T22:00:00Z"), "MN3"), utc("2026-03-31T21:00:00Z"));
+  assert.equal(C.barEnd(utc("2025-12-31T22:00:00Z"), "Y1"), utc("2026-12-31T22:00:00Z"));
+  assert.equal(C.barEnd(utc("2026-01-04T22:00:00Z"), "W2"), utc("2026-01-18T22:00:00Z"));
+  assert.equal(C.barEnd(utc("2026-01-05T22:00:00Z"), "D2"), null);        // trading days: not counted on the page
+});
+
+test("fmtCountdown, rangeFor and symbolSearch", () => {
+  assert.equal(C.fmtCountdown(3725), "1:02:05");
+  assert.equal(C.fmtCountdown(299), "4:59");
+  assert.equal(C.fmtCountdown(9), "0:09");
+  assert.equal(C.fmtCountdown(2 * 86400 + 3 * 3600 + 61), "2d 03:01");
+  assert.equal(C.fmtCountdown(-5), "0:00");
+  const last = Date.parse("2026-12-04T09:00:00Z") / 1000;
+  assert.deepEqual(C.rangeFor("1D", last), { from: last - 86400, to: last, tf: "M1" });
+  assert.deepEqual(C.rangeFor("YTD", last), { from: Date.parse("2026-01-01T00:00:00Z") / 1000, to: last, tf: "D1" });
+  assert.equal(C.rangeFor("All", last).from, null);
+  assert.equal(C.rangeFor("nope", last), null);
+  const L = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "EURGBP", "AUDUSD", "BTCUSD"].map((s) => ({ symbol: s }));
+  const names = (q, r) => C.symbolSearch(L, q, r).map((s) => s.symbol);
+  assert.deepEqual(names("EUR"), ["EURUSD", "EURGBP"]);                     // prefix, list order
+  assert.deepEqual(names("usd").slice(0, 2), ["USDJPY", "EURUSD"]);           // prefix first, then where it appears (ties: list order)
+  assert.deepEqual(names("GBP"), ["GBPUSD", "EURGBP"]);
+  assert.deepEqual(names("EURUSD"), ["EURUSD"]);
+  assert.deepEqual(names("", ["XAUUSD", "GBPUSD"]).slice(0, 3), ["XAUUSD", "GBPUSD", "EURUSD"]);   // recent first
+  assert.deepEqual(names("zz"), []);
+});
+
+test("Folder with a head: a bar longer than the M1 buffer folds to the same bar as all of its M1", () => {
+  const b = walk(6000, 5), bins = b.t.map(() => b.t[0]);                             // every M1 in one long bin (a quarter, a year)
+  const cut = 4000;                                     // the buffer starts here; the head is everything before it
+  const all = new C.Folder(b, bins);
+  let want; for (let i = 0; i < b.t.length; i++) want = all.push(i).forming;
+  const head = { t: bins[0], o: b.o[0], h: Math.max(...b.h.slice(0, cut)), l: Math.min(...b.l.slice(0, cut)),
+    v: b.v.slice(0, cut).reduce((s, x) => s + x, 0) };
+  const tail = { t: b.t.slice(cut), o: b.o.slice(cut), h: b.h.slice(cut), l: b.l.slice(cut), c: b.c.slice(cut), v: b.v.slice(cut) };
+  const f = new C.Folder(tail, bins.slice(cut), head);
+  let got; for (let i = 0; i < tail.t.length; i++) got = f.push(i).forming;
+  assert.deepEqual(got, want);
+  const g = new C.Folder(tail, bins.slice(cut));       // the control: without the head the bar is a truncated one
+  let short; for (let i = 0; i < tail.t.length; i++) short = g.push(i).forming;
+  assert.notEqual(short.open, want.open);
+  const other = new C.Folder(tail, bins.slice(cut), Object.assign({}, head, { t: head.t - 1 }));   // a head of another bin
+  let o2; for (let i = 0; i < tail.t.length; i++) o2 = other.push(i).forming;
+  assert.deepEqual(o2, short);
+});

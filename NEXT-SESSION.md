@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-2 DONE (v0.8.1, v0.9.0), Phase 3 next
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-3 DONE (v0.8.1, v0.9.0, v0.10.0), Phase 4 next
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -44,8 +44,20 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   Tests: `tests/test_round5_speed.py` (data integrity, with planted controls). Benchmark: `python tests/bench_round5.py`.
   - Not built: the push stream. Keep-alive polling costs about 0.4 ms, and the live layer syncs once a second.
   - The disk cache is `workspace/cache/frames/`; it is safe to delete.
-- [ ] Phase 3, desk. Phase 4, watchlist + live set (priceData). Phase 5, add a symbol (priceData). Phase 6, alerts.
-  Phase 7, setups guideline.
+- [x] Phase 3, desk (v0.10.0), branch `round5-phase3` (from `round5-phase2`). Timings: `docs/ROUND5_PLAN.md` §10.
+  Tests: `tests/test_timeframes.py`, `tests/test_round5_desk.py`; bench: `python tests/bench_round5.py timeframes`.
+  - [x] `timeframes.py`: any timeframe (M<n> H<n> D<n> W<n> MN<n> Y<n>) on fixed anchors; checked equal to the old
+    M2..H12 builder (12 TFs, 0 differences) and D/W/MN/Y from their source vs from M1 on 4 symbols (0 differences).
+  - [x] `pricedata.bin_end` / `live_extension` / `_m1_build` and `feeds` (`_check`, `weekends`, `_bin_open`, stamps)
+    take any timeframe; the menu adds MN3 MN6 Y1 Y2 Y3.
+  - [x] core.js: tfParse / tfCanonical / tfLabel / barEnd / fmtCountdown / rangeFor / symbolSearch.
+  - [x] page (`assets/workstation/desk.js`): the timeframe box, favourite timeframes, symbol search, date range,
+    countdown on the price axis, data window, Focus (Shift+F, remembered per window).
+  - [x] replay heads (`/api/bins` `heads`): a replayed MN3 / Y1 bar is the whole bar.
+  - Limit: without `--live` MN3 / Y1 show complete bars only (no forming bar in priceData).
+- [ ] Phase 4 (v0.11.0), watchlist + live set (priceData P-1 catalogue, P-5 `set_symbols`; then ChartLab
+  `/api/catalog`, `/api/watchlists`, the watchlist UI, symbol categories in the search). Phase 5 (v0.12.0), add a
+  symbol (priceData). Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):

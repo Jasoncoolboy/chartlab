@@ -125,8 +125,9 @@ class TestPaging(unittest.TestCase):
     def test_symbol_and_timeframe_are_refused_by_name(self):
         with self.assertRaises(feeds.FeedError):
             feed().bars("NOPE", "H1")
-        with self.assertRaises(feeds.FeedError):
-            feed().bars("EURUSD", "M7")
+        for bad in ("S5", "H30", "D400", "M7x"):          # round 5: M7, H5, D2 ... are timeframes now
+            with self.assertRaises(feeds.FeedError):
+                feed().bars("EURUSD", bad)
         with self.assertRaises(feeds.FeedError):
             feed().bars("EURUSD", "H1", limit=feeds.MAX_LIMIT + 1)
 

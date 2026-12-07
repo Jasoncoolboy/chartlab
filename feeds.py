@@ -29,15 +29,32 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import pricedata, sources
+from . import pricedata, sources, timeframes
 
 NATIVE = tuple(pricedata.TIMEFRAMES)
 BUILT = tuple(pricedata.BUILT_RULES)
 ORDER = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
-         "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN")
+         "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN", "MN3", "MN6", "Y1", "Y2", "Y3")
 GROUPS = (("Minutes", ORDER[:11]), ("Hours", ORDER[11:18]), ("Days", ("D1",)), ("Weeks", ("W1",)),
-          ("Months", ("MN",)))
+          ("Months", ("MN", "MN3", "MN6")), ("Years", ("Y1", "Y2", "Y3")))
 SECONDS = {**pricedata.PERIOD_SEC, **pricedata.BUILT_SEC, "W1": 7 * 86400, "MN": 31 * 86400}
+# Any other timeframe (round 5): typed or searched (M7, H5, D2, W2, MN4, ...), built from priceData's M1 / D1 / W1 / MN
+# on the fixed anchors of ``timeframes.py``. A symbol offers a unit when it has that unit's source file.
+UNITS_FROM = {"M1": ("M", "H"), "D1": ("D",), "W1": ("W",), "MN": ("MN", "Y")}
+
+
+def seconds(tf: str) -> int:
+    """A timeframe's nominal length in seconds (``SECONDS`` for MT5's own, ``timeframes.seconds`` otherwise; 60 for a
+    name that is not a timeframe, as the alert engine's old ``SECONDS.get(tf, 60)``)."""
+    try:
+        return SECONDS.get(tf) or timeframes.seconds(tf)
+    except timeframes.TimeframeError:
+        return 60
+
+
+def is_built(tf: str) -> bool:
+    """Not one of priceData's nine native files: folded from a native frame by ChartLab."""
+    return tf not in NATIVE
 MAX_LIMIT = 100_000                # bars per request (a chart pages in up to this many at once when zoomed out)
 MAX_RANGE_M1 = 60 * 24 * 40        # M1 bars per replay request (40 days)
 CACHE_BYTES = 1_500_000_000        # frames kept in memory (an M1 frame of 1.8 M bars is ~90 MB)
@@ -172,6 +189,7 @@ class PriceDataFeed:
         self.cache_dir = Path(cache_dir) if cache_dir else None     # converted frames on disk (None: memory only)
         self.disk_cache_bytes = disk_cache_bytes
         self.disk_hits = self.disk_misses = 0
+        self._weekend: dict = {}
         self._lock = threading.RLock()
         self._symbols = None
         self.live = live                              # a priceData LiveSync, or None (clean bars only)
@@ -199,14 +217,15 @@ class PriceDataFeed:
             point = cm.get("point")
             digits = int(round(-math.log10(point))) if point else None
             native = [tf for tf in NATIVE if self._path(sym, tf).exists()]
-            built = list(BUILT) if "M1" in native else []
+            units = sorted({u for src, us in UNITS_FROM.items() if src in native for u in us}, key=timeframes.UNITS.index)
+            built = [tf for tf in ORDER if tf not in NATIVE and timeframes.split(tf)[0] in units]
             info = info or {}
             cf, pcf = pricedata.clean_from(sym, self.root, info=info), pricedata.pre_clean_from(sym, self.root, info=info)
             out.append({"symbol": sym, "digits": digits, "pip": cm.get("pip"), "point": point,
                         "clean_from": _sec(pricedata.server_to_utc(cf)) if cf is not None else None,
                         "pre_clean_from": _sec(pricedata.server_to_utc(pcf)) if pcf is not None else None,
                         "timeframes": [tf for tf in ORDER if tf in native or tf in built],
-                        "built": built})
+                        "built": built, "units": units})
         self._symbols = out
         return out
 
@@ -218,18 +237,37 @@ class PriceDataFeed:
         raise FeedError(f"unknown symbol {symbol!r}; priceData has {', '.join(s['symbol'] for s in self.symbols())}")
 
     def _check(self, symbol: str, tf: str) -> tuple:
+        """(symbol, canonical timeframe): one of the symbol's listed timeframes, or any timeframe of a unit it has a
+        source file for (``M7``, ``D2``, ``MN4``; ``M60`` is read as ``H1``)."""
         info = self.symbol_info(symbol)
-        tf = str(tf or "").upper()
-        if tf not in info["timeframes"]:
-            raise FeedError(f"{info['symbol']} has no timeframe {tf!r}; it has {', '.join(info['timeframes'])}")
-        return info["symbol"], tf
+        raw = str(tf or "").upper()
+        if raw in info["timeframes"]:
+            return info["symbol"], raw
+        try:
+            tf = timeframes.canonical(raw)
+        except timeframes.TimeframeError as exc:
+            raise FeedError(f"{info['symbol']}: {exc}") from None
+        if tf in info["timeframes"] or timeframes.split(tf)[0] in info.get("units", ()):
+            return info["symbol"], tf
+        raise FeedError(f"{info['symbol']} has no timeframe {raw!r}; it has {', '.join(info['timeframes'])} and any "
+                        f"{'/'.join(info.get('units', ()))} multiple")
+
+    def weekends(self, symbol: str) -> bool:
+        """Whether ``symbol`` trades at weekends (its D1 holds Saturday / Sunday bars; BTCUSD): N-day bars then
+        count calendar days, not Monday to Friday. Read once from the D1 file's index."""
+        hit = self._weekend.get(symbol)
+        if hit is None:
+            p = self._path(symbol, "D1")
+            ix = pd.read_parquet(p, columns=[]).index if p.exists() else pd.DatetimeIndex([])
+            hit = self._weekend[symbol] = bool(int((pd.DatetimeIndex(ix).dayofweek >= 5).sum()) > 10)
+        return hit
 
     # ---------------------------------------------------------------- frames
     def _stamp(self, symbol: str, tf: str):
         """What the cached frame was built from: the source file(s) and their modification times."""
-        src = "M1" if tf in BUILT else tf
+        src = timeframes.source(tf) if is_built(tf) else tf
         paths = [self._path(symbol, src)]
-        if tf in BUILT:            # complete_until reads the native files' last bars too
+        if is_built(tf):           # complete_until reads the native files' last bars too
             paths += [self._path(symbol, t) for t in NATIVE[1:]]
         return tuple((str(p), p.stat().st_mtime_ns) for p in paths if p.exists())
 
@@ -247,8 +285,10 @@ class PriceDataFeed:
             if hit is not None and hit[0] == stamp:
                 return hit[1]
             after = sources.utc_to_ftmo_server(pd.DatetimeIndex([_ts(base.t[-1])]))[0]
-            m1 = self._m1_server_frame(symbol, False) if (stamp[1] and tf in BUILT) else None
-            ext = pricedata.live_extension(symbol, tf, after, self.root, clean_m1=m1) if stamp[1] else None
+            m1 = (self._m1_server_frame(symbol, False)
+                  if (stamp[1] and is_built(tf) and timeframes.source(tf) == "M1") else None)
+            ext = (pricedata.live_extension(symbol, tf, after, self.root, clean_m1=m1, weekends=self.weekends(symbol))
+                   if stamp[1] else None)
             if ext is None or ext.empty:
                 fr = base
             else:
@@ -284,10 +324,22 @@ class PriceDataFeed:
     def _load(self, symbol: str, tf: str, pre_clean: bool) -> pd.DataFrame:
         if tf in NATIVE:
             return pricedata.load_frame(symbol, tf, root=self.root, clock="utc", pre_clean=pre_clean)
-        m1 = self._m1_server_frame(symbol, pre_clean)
-        until = pricedata.complete_until(symbol, m1.index[-1], self.root)
-        df = pricedata._m1_build(m1, tf, None, None, "utc", until=until)
-        loaded = m1.attrs.get("pre_clean_rows")
+        src_tf = timeframes.source(tf)
+        src = (self._m1_server_frame(symbol, pre_clean) if src_tf == "M1" else
+               pricedata.load_frame(symbol, src_tf, root=self.root, clock="server", pre_clean=pre_clean))
+        if src_tf == "M1":
+            m1_last = src.index[-1]
+        else:                                          # the last M1 minute, from the file's index only
+            p1 = self._path(symbol, "M1")
+            m1_last = pd.read_parquet(p1, columns=[]).index[-1] if p1.exists() else src.index[0]
+        until = pricedata.complete_until(symbol, m1_last, self.root)
+        info = pricedata.manifest(self.root).get("symbols", {}).get(symbol) or {}
+        cover = (pricedata.pre_clean_from(symbol, self.root, info=info) if pre_clean else None) or             pricedata.clean_from(symbol, self.root, info=info)
+        df = pricedata._m1_build(src, tf, None, None, "utc", until=until, weekends=self.weekends(symbol),
+                                 covered_from=cover)
+        if df.empty:
+            raise FeedError(f"{symbol} {tf}: no complete bar yet in priceData's clean data")
+        loaded = src.attrs.get("pre_clean_rows")
         return pricedata._tag_pre_clean(df, symbol, "utc", loaded, self.root)
 
     def _m1_server_frame(self, symbol: str, pre_clean: bool) -> pd.DataFrame:
@@ -319,7 +371,7 @@ class PriceDataFeed:
         man = self.root / "data" / "clean" / "manifest.json"
         files = [str(p) for p, _ in stamp] + [str(man)]
         if pre:
-            src = "M1" if tf in BUILT else tf
+            src = timeframes.source(tf) if is_built(tf) else tf
             files.append(str(self.root / "data" / "pre_clean" / symbol / f"{symbol}_{src}.parquet"))
         out = [["code", CODE_KEY, 0]]
         for f in files:
@@ -393,7 +445,8 @@ class PriceDataFeed:
         out = {"symbol": symbol, "tf": tf, "more": a > 0, "newer": b < len(fr.t), "count": int(b - a),
                "total": int(len(fr.t)), "start": int(a),
                "first": int(fr.t[0]) if len(fr.t) else None, "last": int(fr.t[-1]) if len(fr.t) else None,
-               "pre_clean_until": fr.pre_clean_until, "built": tf in BUILT}
+               "pre_clean_until": fr.pre_clean_until, "built": is_built(tf),
+               "source": timeframes.source(tf) if is_built(tf) else tf}
         if rev is not None:
             out["rev"] = rev
         out.update(self._pack(fr, a, b, raw))
@@ -423,12 +476,32 @@ class PriceDataFeed:
         m1 = self.range(symbol, "M1", start, end, pre_clean=pre_clean, max_bars=MAX_RANGE_M1, raw=raw)
         utc = pd.DatetimeIndex(pd.to_datetime(np.asarray(m1["t"], dtype=np.int64), unit="s"))
         server = sources.utc_to_ftmo_server(utc)
-        m1["bins"] = {tf: self._bin_open(server, tf, raw) for tf in tfs}
+        wk = self.weekends(symbol)
+        m1["bins"] = {tf: self._bin_open(server, tf, raw, wk) for tf in tfs}
+        m1["heads"] = self._heads(symbol, m1["t"], m1["bins"], pre_clean)
         return m1
 
+    def _heads(self, symbol: str, t, bins: dict, pre_clean: bool) -> dict:
+        """Per timeframe, the part of the bin holding the first M1 sent that lies BEFORE it ({t, o, h, l, v}), when that
+        bin began earlier: the page folds the forming bar from it, so a quarter or a year in replay is the whole bar,
+        not the 33 days of M1 a replay buffer holds (round 5). From the M1 frame (+ live), the same bars as the fold."""
+        if not len(t):
+            return {}
+        first, out, fr = int(t[0]), {}, None
+        for tf, b in bins.items():
+            if not len(b) or int(b[0]) >= first:
+                continue
+            fr = fr or self.frame(symbol, "M1", pre_clean)
+            a, z = int(np.searchsorted(fr.t, int(b[0]), side="left")), int(np.searchsorted(fr.t, first, side="left"))
+            if z > a:
+                out[tf] = {"t": int(b[0]), "o": float(fr.o[a]), "h": float(fr.h[a:z].max()),
+                           "l": float(fr.l[a:z].min()), "v": float(fr.v[a:z].sum())}
+        return out
+
     @staticmethod
-    def _bin_open(server: pd.DatetimeIndex, tf: str, raw: bool = False):
-        """UTC epoch seconds of the ``tf`` bin (server clock) that holds each server-clock M1 open."""
+    def _bin_open(server: pd.DatetimeIndex, tf: str, raw: bool = False, weekends: bool = False):
+        """UTC epoch seconds of the ``tf`` bin (server clock) that holds each server-clock M1 open (any timeframe:
+        ``timeframes.labels`` on the same fixed anchors the frames are built on)."""
         if not len(server):
             return np.zeros(0, dtype=np.int64) if raw else []
         if tf == "M1":
@@ -438,8 +511,10 @@ class PriceDataFeed:
         elif tf == "W1":                       # MT5 W1 opens on Sunday 00:00 server (pandas W-SUN, closed left)
             day = server.normalize()
             lab = day - pd.to_timedelta((day.dayofweek + 1) % 7, unit="D")
-        else:
+        elif tf in SECONDS:
             lab = server.floor(f"{SECONDS[tf]}s")   # every intraday rule divides a day: server midnight grid
+        else:
+            lab = timeframes.labels(server, tf, weekends)
         utc = sources.ftmo_server_to_utc(pd.DatetimeIndex(lab))
         sec = pd.DatetimeIndex(utc).asi8 // 1_000_000_000
         return sec if raw else sec.tolist()
@@ -468,9 +543,11 @@ class PriceDataFeed:
         notes = []
         if fr.pre_clean_until is not None and len(fr.t) and fr.t[0] < fr.pre_clean_until:
             notes.append({"level": "warn", "text": pricedata.pre_clean_text(symbol, _ts(fr.pre_clean_until))})
-        if tf in BUILT:
-            notes.append({"level": "info", "text": f"{symbol} {tf}: built from priceData M1 on the FTMO server clock "
-                                                   "(MT5's grid), then converted to UTC"})
+        if is_built(tf):
+            src = timeframes.source(tf)
+            notes.append({"level": "info", "text": f"{symbol} {tf} ({timeframes.label(tf)}): built from priceData "
+                                                   f"{src} on the FTMO server clock (fixed bin anchors), then "
+                                                   "converted to UTC"})
         elif tf == "M1":
             notes.append({"level": "info", "text": f"{symbol} M1: priceData's verified-clean M1, the reference every "
                                                    "other timeframe is checked against"})
@@ -561,7 +638,7 @@ class PriceDataFeed:
             return None
         server = pd.DatetimeIndex([pd.Timestamp(int(f["time"]), unit="s")])
         m1_t = _sec(sources.ftmo_server_to_utc(server)[0])
-        bin_t = int(self._bin_open(server, tf)[0])
+        bin_t = int(self._bin_open(server, tf, False, self.weekends(symbol))[0])
         o, h, l, c, v = f["open"], f["high"], f["low"], f["close"], float(f.get("volume") or 0)
         if tf != "M1":
             m1 = self.frame(symbol, "M1")

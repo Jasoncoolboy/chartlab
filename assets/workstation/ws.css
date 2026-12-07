@@ -156,3 +156,30 @@ button.tb.sell{background:#e91e63;color:#fff;flex:1}
 #mBody .ck{display:inline-flex;gap:4px;align-items:center;margin-right:10px;white-space:nowrap}
 #mBody input[type=color]{width:34px;height:22px;padding:0 2px;vertical-align:middle}
 #mBody .lnk,.lnk{color:var(--acc);cursor:pointer;text-decoration:underline}
+/* round 5 Phase 3: the desk (desk.js) */
+#tfQuick button.tb.nf{font-style:italic;opacity:.8}
+#pop .tfrow .tfb{display:inline-flex;align-items:center}
+#pop .tfrow .tfb .star{color:var(--muted);cursor:pointer;font-size:11px;padding:0 3px 0 0}
+#pop .tfrow .tfb .star.on,#pop .tfrow .tfb .star:hover{color:#f7c948}
+#pop .tfsearch{padding:6px 10px 4px;min-width:260px}
+#pop .tfsearch input{width:100%}
+#pop .hit,#symDrop .hit{padding:4px 8px;cursor:pointer;display:flex;gap:8px;align-items:baseline;border-radius:3px}
+#pop .hit.on,#pop .hit:hover,#symDrop .hit.on,#symDrop .hit:hover{background:rgba(41,98,255,.25)}
+#pop .hit.none,#symDrop .hit.none{cursor:default;background:none}
+#symDrop{position:fixed;z-index:60;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.5);padding:4px;max-height:60vh;overflow:auto;min-width:240px}
+#symDrop .hit b{min-width:70px}
+#rangeBar button.tb{padding:1px 5px;font-size:11px;color:var(--muted)}
+#rangeBar button.tb:hover{color:var(--text)}
+#stCount{color:var(--text)}
+table.dw{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0}
+table.dw td{padding:2px 8px;white-space:nowrap}
+table.dw td:first-child{color:var(--muted)}
+table.dw td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+table.dw td.up{color:var(--up)}table.dw td.dn{color:var(--down)}
+table.dw tr.ih td{color:var(--text);text-align:left;padding-top:8px;border-top:1px solid var(--border)}
+#focusHot{display:none}
+body.focus #focusHot{display:block;position:fixed;left:0;right:0;top:0;height:6px;z-index:70}
+body.focus #top{position:fixed;left:0;right:0;top:0;z-index:71;transform:translateY(-100%);transition:transform .12s ease-out;box-shadow:0 4px 18px rgba(0,0,0,.45)}
+body.focus.peek #top{transform:none}
+body.focus #tools,body.focus #side,body.focus #status{display:none!important}
+.cell .cdown{position:absolute;z-index:6;color:#fff;font-size:11px;line-height:16px;text-align:center;pointer-events:none;font-variant-numeric:tabular-nums;border-radius:2px}
