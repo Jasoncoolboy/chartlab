@@ -44,7 +44,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   Tests: `tests/test_round5_speed.py` (data integrity, with planted controls). Benchmark: `python tests/bench_round5.py`.
   - Not built: the push stream. Keep-alive polling costs about 0.4 ms, and the live layer syncs once a second.
   - The disk cache is `workspace/cache/frames/`; it is safe to delete.
-- [x] Phase 3, desk (v0.10.0), branch `round5-phase3` (from `round5-phase2`). Timings: `docs/ROUND5_PLAN.md` §10.
+- [x] Phase 3, desk (v0.10.0), branch `round5-phase3` (from `round5-phase2`), PR #9. Timings: `docs/ROUND5_PLAN.md` §10.
   Tests: `tests/test_timeframes.py`, `tests/test_round5_desk.py`; bench: `python tests/bench_round5.py timeframes`.
   - [x] `timeframes.py`: any timeframe (M<n> H<n> D<n> W<n> MN<n> Y<n>) on fixed anchors; checked equal to the old
     M2..H12 builder (12 TFs, 0 differences) and D/W/MN/Y from their source vs from M1 on 4 symbols (0 differences).
