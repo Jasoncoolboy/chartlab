@@ -269,3 +269,31 @@ test("practice is causal: the events up to bar k are the same with or without th
     assert.deepEqual(part.map((e) => [e.type, e.id, e.t, e.price]), full.filter((e) => e.t <= tk).map((e) => [e.type, e.id, e.t, e.price]));
   }
 });
+
+test("the magnet: the bar containing t, its nearest O/H/L/C within the reach, fast (round 5, B2)", () => {
+  const b = walk(100000, 5), step = 900;
+  const yOf = (p) => (1.2 - p) * 100000;                  // 1 pip = 1 px
+  const i = 4321, t = b.t[i] + 300;
+  // 10 px above the high -> the high
+  let r = C.snapBar(b, t, yOf(b.h[i]) - 10, yOf, step, 20);
+  assert.equal(r.i, i); assert.equal(r.price, b.h[i]); assert.ok(Math.abs(r.dist - 10) < 1e-6);
+  // 30 px above it: outside a 20 px reach (weak) -> nothing; no reach (strong) -> still the high
+  assert.equal(C.snapBar(b, t, yOf(b.h[i]) - 30, yOf, step, 20), null);
+  assert.equal(C.snapBar(b, t, yOf(b.h[i]) - 30, yOf, step, null).price, b.h[i]);
+  // the low, the close and the open are found too
+  for (const k of ["l", "c", "o"]) {
+    const v = b[k][i], others = ["h", "l", "c", "o"].filter((x) => x !== k).map((x) => b[x][i]);
+    if (others.some((o) => Math.abs(yOf(o) - yOf(v)) < 3)) continue;   // two prices on one pixel: either is right
+    assert.equal(C.snapBar(b, t, yOf(v) + 1, yOf, step, 20).price, v);
+  }
+  // before the first bar, and after the last bar has ended (whitespace): no snap
+  assert.equal(C.snapBar(b, b.t[0] - 1, 0, yOf, step, null), null);
+  assert.equal(C.snapBar(b, b.t[b.t.length - 1] + step, 0, yOf, step, null), null);
+  // an off-screen price is skipped, not taken
+  assert.equal(C.snapBar(b, t, yOf(b.h[i]), (p) => (p === b.h[i] ? null : yOf(p)), step, null).price !== b.h[i], true);
+  // speed: 100,000 bars, 20,000 lookups well under a millisecond each
+  const t0 = process.hrtime.bigint();
+  for (let k = 0; k < 20000; k++) C.snapBar(b, b.t[(k * 4999) % b.t.length] + 10, 500, yOf, step, 20);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms / 20000 < 0.05, `${(ms / 20000).toFixed(4)} ms a lookup`);
+});

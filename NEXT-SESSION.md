@@ -3,7 +3,48 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: v0.8.0 = round 4: launcher, terminal closed, safe saves, favourites (2026-12-04), DONE
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phase 1 DONE (v0.8.1), Phase 2 next
+
+**Owner (2026-12-07):**
+- Review every code file for best practice and efficiency.
+- Plan to bring the UI and ease of use closer to TradingView, suggesting missing features.
+- A watchlist with add / remove from FTMO's own symbol list. A symbol priceData lacks is downloaded through priceData.
+  Live data only for the watchlist.
+- 3M / 6M / 1Y / 2Y / 3Y and custom timeframes (typed or searched); favourite timeframes on the top bar.
+- Bugs:
+  - a layout change loses the chart's settings and indicators ("it shows once clicked");
+  - the magnet does not snap while drawing;
+  - the crosshair disappears over a rectangle.
+- Drawings / price in front or behind (default: price in front).
+- Better alerts; a Focus button; a guideline for where systems put setup files; remove the TV logo.
+- "plan nicely please".
+
+**The plan:** `docs/ROUND5_PLAN.md`:
+- §2 the four bug causes, from the code; each one is to be confirmed by a failing test first;
+- §3 the code review;
+- §4 the feature designs;
+- §5 seven phases;
+- §6 how it is tested;
+- §7 ten questions, with defaults.
+
+Approved 2026-12-07 with every default Q1-Q10. Phase 1 = v0.8.1, branch `round5-phase1` (PR): B1-B4 and the layer
+order. Its tests are in `tests/test_round5_fixes.py`; all 6 failed on v0.8.0 first. The full suite: 283 pass in 4.3 min.
+Screenshots were checked: the crosshair inside a filled rectangle, the snap ring with a tool armed, no logo.
+
+**Next:**
+- [x] Approved 2026-12-07: "proceed with plan accordingly go" = the plan as a whole, every default Q1-Q10.
+- [x] Phase 1 (v0.8.1): B1-B4 and the layer order. What changed: CHANGELOG 0.8.1.
+  - Hooks into the drawing plugin 0.11.2: `dm.magnetOf` is replaced per chart, and `dm.primitive.view.zOrder` is
+    set (`setDrawLayer`). A plugin update that renames them makes `test_round5_fixes` fail.
+- [ ] Phase 2, speed (v0.9.0), per `docs/ROUND5_PLAN.md` §5. Then Phases 3-7, each on its own branch with a PR.
+- [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
+
+**Measured 2026-12-07** (for §3):
+- the first open of EURUSD M1 takes 2.1 s, cold;
+- 100,000 bars are 4.76 MB of JSON and take 152 ms to encode; gzip gives 0.92 MB for 126 ms more;
+- the priceData manifest is 523 KB and takes 4.3 ms per parse.
+
+## State (2026-12-04): v0.8.0 = round 4: launcher, terminal closed, safe saves, favourites (2026-12-04), DONE
 
 **Owner (2026-12-04):**
 * "create a script ... a shortcut to desktop for warning me if ftmo not open and to open it before run the script

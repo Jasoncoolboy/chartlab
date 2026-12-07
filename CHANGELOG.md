@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-07
+
+Round 5, Phase 1 (owner, 2026-12-07; plan `docs/ROUND5_PLAN.md`, approved with every default). Each fix has a page test
+in `tests/test_round5_fixes.py` that failed on 0.8.0 first.
+
+### Fixed
+
+- **B1, a layout change did not carry the chart's changes.** Owner: "when i change layout it doesnt reflect the
+  changes i have done on my chart to the others".
+  - A chart a layout adds is now a copy of the active chart: indicators with their settings, chart type, scale, on
+    the next timeframe of the sequence that the symbol does not show yet. The triads copy it too.
+  - A chart hidden by a smaller layout no longer comes back later with its old settings.
+  - New **Sync > Indicators & chart type**, on by default: an indicator added, edited, hidden or removed, the chart
+    type and the scale are made on every chart of the window. Turning it on gives every chart the active chart's.
+    With it off, the indicators dialog offers "Copy this chart's indicators to all charts".
+  - A chart maximised in the old layout is no longer left maximised.
+- **B2, the magnet while drawing.** Owner: "when drawing tool active not magneting properly to the candle high low
+  open or close".
+  - The crosshair snapped only with no tool armed, and the drawing plugin had its own rule: a 50 px reach and a scan
+    of every bar on each mouse move. Now one rule serves both (`CLCore.snapBar`, a binary search): the bar under the
+    pointer, its real BID open / high / low / close, within the weak reach or always (strong).
+  - With a tool armed the crosshair sits on the snapped price before the first click, and a ring marks it.
+  - Heikin Ashi and line charts snap to real prices. Ctrl flips the magnet, Shift turns it off while placing.
+  - The weak reach is a setting (Settings > Layer order and magnet, 4–80 px, default 20).
+- **B3, the crosshair disappeared over a rectangle.** The chart library paints its crosshair before the "top" layer,
+  and the drawings and ChartLab's level lines were on that layer. They are now below the crosshair.
+- **B4, the TradingView logo on every chart.** It is off, here and in the static viewers. The chart library's licence
+  credit (its NOTICE and a link to tradingview.com) is in Help in the workstation and in the static viewers' footer.
+  The NOTICE is vendored as `assets/workstation/lib/NOTICE-lightweight-charts.txt`.
+
+### Added
+
+- **Layer order** (Settings > Layer order and magnet). Owner: "by default price always on foreground and drawings on
+  background".
+  - Drawings sit behind the candles by default, or in front of them.
+  - Indicator lines sit in front of the price by default, or behind it.
+  - The crosshair stays on top either way.
+  - A selected drawing's right-click menu brings it forward or to the front, or sends it backward or to the back.
+
+### Changed
+
+- `tests/cdp.py`: waits while Edge still holds its DevToolsActivePort file. Reading it mid-write raised a
+  PermissionError.
 ## [0.8.0] - 2026-12-04
 
 ### Added

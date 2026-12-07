@@ -32,6 +32,14 @@ def edge_path() -> str | None:
     return shutil.which("msedge")
 
 
+def _port_ready(path: Path) -> bool:
+    """Edge's DevToolsActivePort file exists and is written (it is locked for a moment while Edge writes it)."""
+    try:
+        return path.exists() and bool(path.read_text().strip())
+    except OSError:
+        return False
+
+
 class CDPError(RuntimeError):
     pass
 
@@ -59,7 +67,7 @@ class Browser:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(self._prof) / "DevToolsActivePort"
         t0 = time.time()
-        while not port_file.exists() or not port_file.read_text().strip():
+        while not _port_ready(port_file):
             if time.time() - t0 > self.timeout:
                 self.close()
                 raise CDPError("Edge did not open a DevTools port")
