@@ -55,7 +55,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     countdown on the price axis, data window, Focus (Shift+F, remembered per window).
   - [x] replay heads (`/api/bins` `heads`): a replayed MN3 / Y1 bar is the whole bar.
   - Limit: without `--live` MN3 / Y1 show complete bars only (no forming bar in priceData).
-- [x] Phase 4 (v0.11.0), watchlist + live set, branch `round5-phase4` (from `round5-phase3`). Timings: ROUND5_PLAN §10.
+- [x] Phase 4 (v0.11.0), watchlist + live set, branch `round5-phase4` (from `round5-phase3`), PR #10. Timings: ROUND5_PLAN §10.
   - [x] priceData P-1 catalogue (`data/live/catalog.json`, `read_catalog`) and P-5 `LiveSync.set_symbols`: priceData
     branch `live-catalog-symbols`, PR #3 (67 tests pass; planted control: no repair = the 11-minute hole stays).
     ChartLab works with an older priceData too (the live layer then syncs every symbol, as before).

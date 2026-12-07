@@ -535,7 +535,7 @@ pull request per phase, stacked; each version below is one phase.
 | 1 fixes B1-B4, layer order | 0.8.1 | `round5-phase1` | done, PR #7 |
 | 2 speed | 0.9.0 | `round5-phase2` | done, PR #8 |
 | 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
-| 4 watchlist + live set | 0.11.0 | `round5-phase4` | done (priceData PR #3) |
+| 4 watchlist + live set | 0.11.0 | `round5-phase4` | done, PR #10 (priceData PR #3) |
 
 Versions: each phase is its own pull request, so each gets its own minor version (§5's column was written before
 that): Phase 4 = 0.11.0, 5 = 0.12.0, 6 = 0.13.0, 7 = 0.14.0.
