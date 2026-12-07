@@ -226,6 +226,24 @@
     while (lo <= hi) { var mid = (lo + hi) >> 1; if (a[mid] <= t) { r = mid; lo = mid + 1; } else hi = mid - 1; }
     return r;
   }
+  /** The magnet (round 5, B2): the bar of `b` ({t, o, h, l, c}, sorted by open time t) that CONTAINS time t (it opened
+   *  at or before t and lasts `step` seconds), and of its open / high / low / close the one nearest the pointer's pixel y
+   *  (`yOf(price)` -> pixel y, null when off screen). `reach` = the most pixels it may pull (weak magnet); null = no
+   *  limit (strong). Returns {i, price, dist} or null (no bar there, or nothing within reach). A binary search: about
+   *  17 steps for 100,000 bars (the drawing plugin scanned every bar on each mouse move). */
+  function snapBar(b, t, y, yOf, step, reach) {
+    var i = lastAtOrBefore(b.t, t);
+    if (i < 0 || !(t < b.t[i] + step)) return null;
+    var vals = [b.h[i], b.l[i], b.c[i], b.o[i]], best = null, bd = Infinity;
+    for (var k = 0; k < vals.length; k++) {
+      var py = yOf(vals[k]);
+      if (py === null || py === undefined || !isFinite(py)) continue;
+      var d = Math.abs(py - y);
+      if (d < bd) { bd = d; best = vals[k]; }
+    }
+    if (best === null || (reach !== null && reach !== undefined && bd > reach)) return null;
+    return { i: i, price: best, dist: bd };
+  }
   /** The index of the first element of the sorted array `a` that is >= t (a.length when none). */
   function lowerBound(a, t) {
     var lo = 0, hi = a.length;
@@ -460,7 +478,7 @@
   var api = { TZ: TZ, TZ_LABEL: TZ_LABEL, fmtTime: fmtTime, parseTime: parseTime, sma: sma, ema: ema, rma: rma,
     wma: wma, bb: bb, rsi: rsi, macd: macd, atr: atr, trueRange: trueRange, highest: highest, lowest: lowest,
     donchian: donchian, stoch: stoch, heikinAshi: heikinAshi, INDICATORS: INDICATORS, Folder: Folder,
-    lastAtOrBefore: lastAtOrBefore, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
+    lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
     serverOffset: serverOffset, periodEnd: periodEnd, SESSIONS: SESSIONS, sessionWindows: sessionWindows,
     sessionBoxes: sessionBoxes, periodLevels: periodLevels, Practice: Practice };
   root.CLCore = api;

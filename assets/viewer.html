@@ -146,6 +146,7 @@ footer.st b{color:var(--text);font-weight:500}
   <span class="flex"></span>
   <span id="stNotes" style="display:none" title="Data notes"></span>
   <span id="stFt">offline</span>
+  <span title="TradingView Lightweight Charts&#8482; - Copyright (c) 2025 TradingView, Inc. (Apache-2.0)">Charts: <a href="https://www.tradingview.com/" target="_blank" rel="noopener" style="color:inherit">TradingView Lightweight Charts&#8482;</a></span>
 </footer>
 </div>
 <script src="__LIB__"></script>
@@ -287,7 +288,8 @@ function hexA(h,a){
 function init(){
   chart=LightweightCharts.createChart($("chart"),{
     autoSize:false,
-    layout:{background:{type:"solid",color:"#131722"},textColor:"#d1d4dc",fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',fontSize:11},
+    // attributionLogo: false - no TradingView logo on the chart (owner 2026-12-07); the licence's credit is in the footer
+    layout:{background:{type:"solid",color:"#131722"},textColor:"#d1d4dc",fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',fontSize:11,attributionLogo:false},
     grid:{vertLines:{color:"#1e222d"},horzLines:{color:"#1e222d"}},
     rightPriceScale:{borderColor:"#2a2e39",scaleMargins:{top:0.06,bottom:0.06}},
     timeScale:{borderColor:"#2a2e39",timeVisible:true,secondsVisible:false,rightOffset:5,barSpacing:7,minBarSpacing:0.01,fixRightEdge:false,fixLeftEdge:false,lockVisibleTimeRangeOnResize:true},
@@ -304,7 +306,7 @@ function init(){
   renderNotes();
   $("btnTrades").style.display=TRADES.length?"":"none";
   if(EQ){
-    eqChart=LightweightCharts.createChart($("eqC"),{autoSize:false,layout:{background:{type:"solid",color:"#0e1117"},textColor:"#787b86",fontSize:10},grid:{vertLines:{visible:false},horzLines:{color:"#1e222d"}},rightPriceScale:{borderColor:"#2a2e39"},timeScale:{visible:false},crosshair:{mode:0}});
+    eqChart=LightweightCharts.createChart($("eqC"),{autoSize:false,layout:{background:{type:"solid",color:"#0e1117"},textColor:"#787b86",fontSize:10,attributionLogo:false},grid:{vertLines:{visible:false},horzLines:{color:"#1e222d"}},rightPriceScale:{borderColor:"#2a2e39"},timeScale:{visible:false},crosshair:{mode:0}});
     eqSeries=eqChart.addAreaSeries({lineColor:"#2962ff",topColor:"rgba(41,98,255,0.22)",bottomColor:"rgba(41,98,255,0)",lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
     eqSeries.setData(EQ);
     eqChart.timeScale().fitContent();

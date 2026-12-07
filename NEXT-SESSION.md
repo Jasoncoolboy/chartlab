@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): PLAN, waiting for the owner's approval
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phase 1 DONE (v0.8.1), Phase 2 next
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -27,11 +27,16 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 - §6 how it is tested;
 - §7 ten questions, with defaults.
 
-Nothing is built yet. Branch `round5-plan`.
+Approved 2026-12-07 with every default Q1-Q10. Phase 1 = v0.8.1, branch `round5-phase1` (PR): B1-B4 and the layer
+order. Its tests are in `tests/test_round5_fixes.py`; all 6 failed on v0.8.0 first. The full suite: 283 pass in 4.3 min.
+Screenshots were checked: the crosshair inside a filled rectangle, the snap ring with a tool armed, no logo.
 
 **Next:**
-- [ ] The owner approves the plan (as a whole or phase by phase) and answers Q1-Q10, or says "go" for the defaults.
-- [ ] Phase 1 (fixes B1-B4 + layer order) on a feature branch. The tests come first and must fail on today's code.
+- [x] Approved 2026-12-07: "proceed with plan accordingly go" = the plan as a whole, every default Q1-Q10.
+- [x] Phase 1 (v0.8.1): B1-B4 and the layer order. What changed: CHANGELOG 0.8.1.
+  - Hooks into the drawing plugin 0.11.2: `dm.magnetOf` is replaced per chart, and `dm.primitive.view.zOrder` is
+    set (`setDrawLayer`). A plugin update that renames them makes `test_round5_fixes` fail.
+- [ ] Phase 2, speed (v0.9.0), per `docs/ROUND5_PLAN.md` §5. Then Phases 3-7, each on its own branch with a PR.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):

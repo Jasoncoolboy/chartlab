@@ -82,14 +82,14 @@
 
   function defaults() {
     return { layout: "1", cells: [cellCfg("EURUSD", "H1")], active: 0, tz: "MYT", magnet: "weak", keepDrawing: false,
-      sync: { crosshair: true, time: false, symbol: false, replay: true }, preClean: false, side: "watch",
+      sync: { crosshair: true, time: false, symbol: false, replay: true, inds: true }, preClean: false, side: "watch",
       sideOpen: true, look: lookDefaults(), show: showDefaults(), sessions: JSON.parse(JSON.stringify(C.SESSIONS)),
       levels: { D1: true, W1: true, MN: false }, barsCap: "auto", rpSpan: "auto", notify: { desktop: true, sound: true },
       trade: { type: "market", slPips: "", tpPips: "" } };
   }
   function lookDefaults() {
     return { theme: "dark", up: "#26a69a", down: "#ef5350", bg: "", gridV: true, gridH: true, gridColor: "",
-      crossStyle: 3, font: 11, scaleSide: "right" };
+      crossStyle: 3, font: 11, scaleSide: "right", drawOrder: "back", indOrder: "front", magnetPx: MAGNET_PX };
   }
   function showDefaults() {
     return { grid: true, drawings: true, indicators: true, sessions: false, levels: false, alerts: true, trades: true,
@@ -326,19 +326,33 @@
   function chartLook() {
     var k = S.look, th = theme(), grid = k.gridColor || th.grid, sw = S.show.grid;
     return {
-      layout: { background: { type: "solid", color: k.bg || th.bg }, textColor: th.text, fontSize: +k.font || 11,
+      // attributionLogo off (owner 2026-12-07: "why is tv icon showing"); the licence's credit is in Help > About
+      layout: { background: { type: "solid", color: k.bg || th.bg }, textColor: th.text, fontSize: +k.font || 11, attributionLogo: false,
         fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
         panes: { separatorColor: th.border, separatorHoverColor: "rgba(41,98,255,.35)", enableResize: true } },
       grid: { vertLines: { visible: sw && k.gridV !== false, color: grid }, horzLines: { visible: sw && k.gridH !== false, color: grid } },
       rightPriceScale: { visible: k.scaleSide !== "left", borderColor: th.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
       leftPriceScale: { visible: k.scaleSide === "left", borderColor: th.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
       timeScale: { borderColor: th.border },
-      crosshair: { mode: S.magnet === "strong" ? 3 : 0,
+      crosshair: { mode: 0,                         // ChartLab snaps the crosshair itself (Cell.snapAt), weak and strong alike
         vertLine: { color: th.cross, style: +k.crossStyle, labelBackgroundColor: th.label },
         horzLine: { color: th.cross, style: +k.crossStyle, labelBackgroundColor: th.label } }
     };
   }
   function scaleId() { return S.look.scaleSide === "left" ? "left" : "right"; }
+  /** The weak magnet's reach in pixels (Settings > Layer order and magnet; one value for the crosshair and the drawings). */
+  function magnetPx() { var v = +S.look.magnetPx; return isFinite(v) && v >= 4 && v <= 80 ? v : MAGNET_PX; }
+  /** Layer order (round 5, owner 2026-12-07: "by default price always on foreground and drawings on background").
+   *  lightweight-charts paints its crosshair BEFORE the "top" layer, so a drawing there covered it (B3): drawings go to
+   *  "bottom" (behind the candles, the default) or "normal" (in front of them), both under the crosshair. The drawing
+   *  plugin (0.11.2) has no option for it: its one pane view is set here (tests/test_round5_fixes.py fails if a plugin
+   *  update renames it). Its hit test keeps "top", so a drawing behind the candles is still easy to pick. */
+  function drawLayer() { return S.look.drawOrder === "front" ? "normal" : "bottom"; }
+  function setDrawLayer(m) {
+    var v = m && m.primitive && m.primitive.view;
+    if (v && typeof v.zOrder === "function") v.zOrder = drawLayer;
+    else if (m && !setDrawLayer.warned) { setDrawLayer.warned = true; console.warn("ChartLab: the drawing plugin's layer could not be set"); }
+  }
   Cell.prototype.applyLook = function () {
     this.chart.applyOptions(chartLook());
     var k = S.look, hollow = this.cfg.style === "hollow";
@@ -350,6 +364,8 @@
     this.series.applyOptions({ priceScaleId: scaleId() });
     this.paintWatermark();
     this.rebuildInds();
+    [this.dm, this.ov].forEach(function (m) { try { if (m) m.redraw(); } catch (e) { /* gone */ } });   // the layer order
+    if (this.overlay) this.overlay.redraw();
   };
   Cell.prototype.paintWatermark = function () {
     var on = S.show.watermark, lines = [{ text: this.cfg.symbol, color: theme().wm, fontSize: 56, fontStyle: "bold" },
@@ -388,6 +404,16 @@
       timeInfo: function () { return { timeZone: "UTC", intraday: tfSec(self.cfg.tf) < 86400 }; },
       formatLabel: function (lb) { return self.formatLabel(lb); }
     });
+    // The magnet (B2): the plugin asks magnetOf() for every snapped point (preview, placement, handle drags). Ours is
+    // the crosshair's rule: the real BID open / high / low / close of the bar under the pointer, the weak reach in
+    // ChartLab's pixels (the plugin's own was a fixed 50 px), the bar's exact time, a binary search.
+    this.dm.magnetOf = function (pt, mode) {
+      if (!pt || typeof pt.time !== "number" || !isFinite(pt.price)) return null;
+      var y = self.series.priceToCoordinate(pt.price); if (y === null) return null;
+      var r = self.snapAt(pt.time, y, mode);
+      return r ? { time: r.time, price: r.price } : null;
+    };
+    setDrawLayer(this.dm);
     this.dm.on("change", function () {
       if (!self.suppress) { self.pushUndo(); self.saveDrawings(); announceEditing(self.drawSym); }
       refreshObjects();
@@ -400,6 +426,7 @@
       bars: function () { return self.timeBars(); },
       timeInfo: function () { return { timeZone: "UTC", intraday: tfSec(self.cfg.tf) < 86400 }; },
       formatLabel: function (lb) { return self.formatLabel(lb, true); } });
+    setDrawLayer(this.ov);
     if (saved) this.importDrawings(saved);
     if (!S.show.drawings) this.dm.setDrawingsVisible(false);
     this.setData(true);
@@ -621,6 +648,8 @@
     var panes = ch.panes();
     for (var p = 1; p < panes.length; p++) { try { panes[p].setStretchFactor(0.28); } catch (e) { /* older pane api */ } }
     if (panes[0]) try { panes[0].setStretchFactor(1); } catch (e) { /* idem */ }
+    // Layer order: indicator lines over the price (the default) or the price over them (Settings > Layer order)
+    try { this.series.setSeriesOrder(S.look.indOrder === "back" ? 1e6 : 0); } catch (e) { /* older chart library */ }
     this.legendBar(null);
   };
   Cell.prototype.points = function (vals) {
@@ -660,26 +689,44 @@
     Array.prototype.forEach.call(this.legend.querySelectorAll(".ind a"), function (a) {
       a.onclick = function () {
         var k = +a.parentNode.dataset.k, ind = self.cfg.inds[k];
-        if (a.dataset.a === "del") { self.cfg.inds.splice(k, 1); self.rebuildInds(); }
-        else if (a.dataset.a === "vis") { ind.on = !ind.on; self.rebuildInds(); }
+        if (a.dataset.a === "del") { self.cfg.inds.splice(k, 1); self.rebuildInds(); syncLook(self, "inds"); }
+        else if (a.dataset.a === "vis") { ind.on = !ind.on; self.rebuildInds(); syncLook(self, "inds"); }
         else editIndicator(self, k);
         scheduleSave();
       };
     });
   };
+  /** The magnet's one rule (B2), for the crosshair and the drawing plugin alike: the bar containing chart time t, its
+   *  real BID open / high / low / close nearest pixel y (Heikin Ashi and line charts snap to real prices too), within
+   *  the weak reach or always (strong). Returns {time (chart time of the bar's open), price, i} or null. */
+  Cell.prototype.snapAt = function (t, y, mode) {
+    var s = this.series, r = C.snapBar(this.B, t - OFF, y, function (v) { return s.priceToCoordinate(v); }, tfSec(this.cfg.tf),
+      mode === "strong" ? null : magnetPx());
+    return r ? { time: this.B.t[r.i] + OFF, price: r.price, i: r.i } : null;
+  };
+  /** The magnet the drawing plugin applies right now (Ctrl flips it, Shift turns it off while placing), else ours. */
+  Cell.prototype.magnetNow = function () {
+    try { if (this.dm && typeof this.dm.magnet === "function") return this.dm.magnet(); } catch (e) { /* plugin internals */ }
+    return { enabled: S.magnet !== "off", mode: S.magnet === "strong" ? "strong" : "weak" };
+  };
   Cell.prototype.onCrosshair = function (p) {
-    if (!p || p.time === undefined || !p.point) { if (this.hover) { this.legendBar(null); $("stBar").textContent = ""; } return; }
+    if (!p || p.time === undefined || !p.point) {
+      if (this.snapPt) { this.snapPt = null; this.overlay.redraw(); }
+      if (this.hover) { this.legendBar(null); $("stBar").textContent = ""; }
+      return;
+    }
     if (!this.hover) return;                                   // a crosshair put here by another chart
     var tu = p.time - OFF, i = C.lastAtOrBefore(this.B.t, tu);
     this.legendBar(i);
-    var price = this.series.coordinateToPrice(p.point.y);
-    if (S.magnet === "weak" && i >= 0 && !this.dm.tool() && !syncing) {          // soft magnet: snap within MAGNET_PX
-      var best = null, bd = MAGNET_PX + 1e-9, B = this.B, self = this;
-      [B.h[i], B.l[i], B.c[i], B.o[i]].forEach(function (v) {
-        var y = self.series.priceToCoordinate(v); if (y === null) return;
-        var d = Math.abs(y - p.point.y); if (d < bd) { bd = d; best = v; }
-      });
-      if (best !== null) { syncing++; try { this.chart.setCrosshairPosition(best, p.time, this.series); } finally { syncing--; } price = best; }
+    var price = this.series.coordinateToPrice(p.point.y), m = this.magnetNow(), drawing = !!this.dm.tool(), snap = null;
+    if (m.enabled && !syncing) {
+      snap = this.snapAt(p.time, p.point.y, m.mode);
+      if (snap) { syncing++; try { this.chart.setCrosshairPosition(snap.price, snap.time, this.series); } finally { syncing--; } price = snap.price; }
+    }
+    // with a tool armed, a dot marks the price the point will take (before the first click too)
+    var dot = drawing && snap ? { time: snap.time - OFF, price: snap.price } : null;
+    if ((dot && (!this.snapPt || this.snapPt.time !== dot.time || this.snapPt.price !== dot.price)) || (!dot && this.snapPt)) {
+      this.snapPt = dot; this.overlay.redraw();
     }
     $("stBar").innerHTML = "<b>" + C.fmtTime(tu, OFF) + "</b> " + S.tz + " · <b>" + fmtP(price, this.cfg.symbol) + "</b>";
     if (S.sync.crosshair && !syncing) { syncCross(this, tu, price); broadcast({ type: "cross", t: tu, price: price, symbol: this.cfg.symbol }); }
@@ -939,7 +986,8 @@
     var self = this;
     if (!this.views) this.views = [
       { zOrder: function () { return "bottom"; }, renderer: function () { return { draw: function (t) { self.draw(t, true); } }; } },
-      { zOrder: function () { return "top"; }, renderer: function () { return { draw: function (t) { self.draw(t, false); } }; } }];
+      // "normal", not "top": the top layer is painted over the crosshair (B3)
+      { zOrder: function () { return "normal"; }, renderer: function () { return { draw: function (t) { self.draw(t, false); } }; } }];
     return this.views;
   };
   Overlay.prototype.redraw = function () { if (this.requestUpdate) this.requestUpdate(); };
@@ -1016,6 +1064,13 @@
             var yt = s.priceToCoordinate(g.high); if (yt !== null) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, 6, yt - 4); }
           }
         });
+        if (c.snapPt) {                                    // the magnet's target while a tool is armed (B2)
+          var sx = c.chart.timeScale().timeToCoordinate(c.snapPt.time + OFF), sy = s.priceToCoordinate(c.snapPt.price);
+          if (sx !== null && sy !== null) {
+            ctx.setLineDash([]); ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 2 * Math.PI);
+            ctx.fillStyle = theme().bg; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = "#2962ff"; ctx.stroke();
+          }
+        }
       }
       ctx.restore();
     });
@@ -1110,15 +1165,32 @@
     paintHeader(); paintStatus(); refreshObjects(); paintTools(activeCell() && activeCell().dm ? activeCell().dm.tool() : null);
     scheduleSave();
   }
+  /** A copy of a chart's settings (round 5, B1): symbol, chart type, scale and its indicators (settings, colours,
+   *  on / off); `tf` replaces the timeframe when given. */
+  function cloneCfg(src, tf) {
+    return { symbol: src.symbol, tf: tf || src.tf, style: src.style || "candles", scale: src.scale || 0,
+      inds: JSON.parse(JSON.stringify(src.inds || [])) };
+  }
+  var TF_SEQ = ["H4", "H1", "M15", "D1", "M5", "W1", "M30", "M1"];
+  /** The next timeframe of the layout sequence that no chart of this symbol shows yet. */
+  function nextTF(symbol, have) {
+    var used = have.filter(function (c) { return c.symbol === symbol; }).map(function (c) { return c.tf; });
+    for (var k = 0; k < TF_SEQ.length; k++) { var tf = TF_SEQ[(have.length + k) % TF_SEQ.length]; if (used.indexOf(tf) < 0) return tf; }
+    return TF_SEQ[have.length % TF_SEQ.length];
+  }
+  /** Lay the charts out. A chart the layout ADDS is a copy of the active chart with the next timeframe (owner
+   *  2026-12-07: changes made on one chart were missing on the charts a layout change added; old hidden charts came
+   *  back with their old settings). At page start the saved charts are used as saved. */
   function buildGrid() {
     var lay = LAYOUTS[S.layout] || LAYOUTS["1"], g = $("grid");
+    var src = activeCell() ? cloneCfg(activeCell().cfg) : null, growing = cells.length > 0;
     g.style.gridTemplateColumns = lay.cols; g.style.gridTemplateRows = lay.rows;
     g.style.gridTemplateAreas = lay.areas ? lay.areas.join(" ") : "";
     while (cells.length > lay.n) cells.pop().destroy();
+    if (growing) S.cells = S.cells.slice(0, cells.length);       // a hidden chart's old settings never come back
     while (S.cells.length < lay.n) {
-      var base = S.cells[S.cells.length - 1] || cellCfg("EURUSD", "H1");
-      var next = ["H4", "H1", "M15", "D1", "M5", "W1", "M30", "M1"][S.cells.length % 8];
-      S.cells.push(cellCfg(base.symbol, next));
+      var base = src || S.cells[S.cells.length - 1] || cellCfg("EURUSD", "H1");
+      S.cells.push(cloneCfg(base, nextTF(base.symbol, S.cells)));
     }
     for (var i = 0; i < lay.n; i++) {
       if (!cells[i]) {
@@ -1128,10 +1200,30 @@
         if (R) replayAddCell(c); else c.load(null);
       } else if (lay.areas) cells[i].root.style.gridArea = "abcdefgh".charAt(i); else cells[i].root.style.gridArea = "";
     }
-    S.cells = S.cells.slice(0, Math.max(lay.n, 1)).concat(S.cells.slice(lay.n));
+    S.cells = S.cells.slice(0, Math.max(lay.n, 1));
     if (S.active >= lay.n) S.active = 0;
     setActive(S.active);
     cells.forEach(function (c, k) { c.root.classList.toggle("active", k === S.active); });
+    paintMax();                                       // a chart maximised in the old layout is not left maximised
+  }
+  /** Sync > Indicators & chart type (round 5, B1; on by default): a change to the indicators, the chart type or the
+   *  scale of one chart is made on every chart of this window. `what`: "inds", "style", "scale" or all three. */
+  function syncLook(src, what) {
+    if (!S.sync.inds || !src) return;
+    cells.forEach(function (c) { if (c !== src) copyLook(c, src.cfg, what); });
+  }
+  function copyLook(c, cfg, what) {
+    if (!what || what === "inds") { c.cfg.inds = JSON.parse(JSON.stringify(cfg.inds)); c.rebuildInds(); }
+    if ((!what || what === "style") && c.cfg.style !== cfg.style) { c.cfg.style = cfg.style; c.makeSeries(); }
+    if ((!what || what === "scale") && c.cfg.scale !== cfg.scale) {
+      c.cfg.scale = cfg.scale; c.series.priceScale().applyOptions({ mode: c.cfg.scale || 0 });
+    }
+  }
+  /** The active chart's indicators (and, with `all`, chart type and scale) onto every chart of the window. */
+  function copyToAll(all) {
+    var src = activeCell(); if (!src) return;
+    cells.forEach(function (c) { if (c !== src) copyLook(c, src.cfg, all ? null : "inds"); });
+    scheduleSave();
   }
 
   // ------------------------------------------------------------------ header / tools / side
@@ -1211,11 +1303,9 @@
     var c = activeCell(); if (!c) return;
     if (a === "magnet") {
       S.magnet = S.magnet === "weak" ? "strong" : S.magnet === "strong" ? "off" : "weak";
-      cells.forEach(function (x) {
-        x.dm.setMagnet(S.magnet);
-        x.chart.applyOptions({ crosshair: { mode: S.magnet === "strong" ? 3 : 0 } });
-      });
-      toast("Magnet: " + S.magnet + (S.magnet === "weak" ? " (snaps within " + MAGNET_PX + " px of a high / low / close)" : ""));
+      cells.forEach(function (x) { x.dm.setMagnet(S.magnet); });
+      toast("Magnet: " + S.magnet + (S.magnet === "weak" ? " (snaps within " + magnetPx() + " px of an open / high / low / close)"
+        : S.magnet === "strong" ? " (always snaps to the nearest open / high / low / close)" : "") + " · hold Ctrl to flip it");
     } else if (a === "keep") { S.keepDrawing = !S.keepDrawing; cells.forEach(function (x) { x.dm.setStayInDrawingMode(S.keepDrawing); }); }
     else if (a === "hide") toggleShow("drawings");
     else if (a === "undo") c.undoStep(true);
@@ -1398,14 +1488,18 @@
     modal("Indicators · " + c.cfg.symbol + " " + c.cfg.tf, "<div class='cat'>" + Object.keys(C.INDICATORS).map(function (id) {
       var d = C.INDICATORS[id], p = Object.keys(d.params).map(function (k) { return k + " " + d.params[k]; }).join(", ");
       return "<span><b>" + esc(d.name) + "</b> <span class='muted'>" + esc(p) + " · " + (d.pane === "own" ? "own pane" : "on price") + "</span></span><button class='tb' data-id='" + id + "'>Add</button>";
-    }).join("") + "</div><p class='muted'>Computed in the page from the bars on the chart (bar i reads bars up to i only; tested). In replay they see only the revealed bars.</p>");
+    }).join("") + "</div><p class='muted'>Computed in the page from the bars on the chart (bar i reads bars up to i only; tested). In replay they see only the revealed bars.</p>" +
+      (cells.length > 1 ? "<p class='muted'>" + (S.sync.inds ? "Sync &gt; Indicators &amp; chart type is on: every chart of this window gets the same indicators."
+        : "Sync &gt; Indicators &amp; chart type is off: this chart only. <button class='tb' id='iAll'>Copy this chart's indicators to all charts</button>") + "</p>" : ""));
     Array.prototype.forEach.call(document.querySelectorAll("#mBody button[data-id]"), function (b) {
-      b.onclick = function () {
-        var d = C.INDICATORS[b.dataset.id];
-        c.cfg.inds.push({ id: b.dataset.id, params: JSON.parse(JSON.stringify(d.params)), on: true, color: PAL[c.cfg.inds.length % PAL.length] });
-        c.rebuildInds(); scheduleSave(); toast(d.name + " added");
-      };
+      b.onclick = function () { addIndicator(c, b.dataset.id); };
     });
+    if ($("iAll")) $("iAll").onclick = function () { copyToAll(false); toast("indicators copied to every chart"); };
+  }
+  function addIndicator(c, id) {
+    var d = C.INDICATORS[id]; if (!d || !c) return;
+    c.cfg.inds.push({ id: id, params: JSON.parse(JSON.stringify(d.params)), on: true, color: PAL[c.cfg.inds.length % PAL.length] });
+    c.rebuildInds(); syncLook(c, "inds"); scheduleSave(); toast(d.name + " added");
   }
   function editIndicator(c, k) {
     var ind = c.cfg.inds[k], d = C.INDICATORS[ind.id];
@@ -1416,7 +1510,7 @@
       Array.prototype.forEach.call(document.querySelectorAll("#mBody input[data-p]"), function (i) {
         var v = +i.value; if (isFinite(v) && v > 0) ind.params[i.dataset.p] = Math.round(v * 1000) / 1000;
       });
-      ind.color = $("iCol").value; c.rebuildInds(); scheduleSave(); closeModal();
+      ind.color = $("iCol").value; c.rebuildInds(); syncLook(c, "inds"); scheduleSave(); closeModal();
     };
   }
   function modal(title, html) { $("mTitle").textContent = title; $("mBody").innerHTML = html; $("modal").classList.remove("hide"); }
@@ -1476,15 +1570,21 @@
   }
   function triad(tfs) {
     var sym = activeCell().cfg.symbol;
-    S.layout = "3c"; S.cells = tfs.map(function (tf, i) { var o = cellCfg(sym, tf); o.inds = (S.cells[i] && S.cells[i].inds) || o.inds; return o; });
+    var src = cloneCfg(activeCell().cfg);
+    S.layout = "3c"; S.cells = tfs.map(function (tf) { var o = cloneCfg(src, tf); o.symbol = sym; return o; });
     cells.forEach(function (c) { c.destroy(); }); cells = [];
     S.sync.crosshair = true; buildGrid(); scheduleSave();
   }
   function syncMenu(btn) {
     var r = btn.getBoundingClientRect(), k = [["crosshair", "Crosshair (by time, every chart and window)"], ["time", "Scroll / zoom (same time window)"],
-      ["symbol", "Symbol (all charts follow the symbol you pick)"], ["replay", "Replay time (every chart and window)"]];
+      ["symbol", "Symbol (all charts follow the symbol you pick)"], ["replay", "Replay time (every chart and window)"],
+      ["inds", "Indicators & chart type (every chart of this window)"]];
     popup(r.left, r.bottom + 4, k.map(function (x) {
-      return { label: (S.sync[x[0]] ? "☑ " : "☐ ") + x[1], run: function () { S.sync[x[0]] = !S.sync[x[0]]; scheduleSave(); syncMenu(btn); } };
+      return { label: (S.sync[x[0]] ? "☑ " : "☐ ") + x[1], run: function () {
+        S.sync[x[0]] = !S.sync[x[0]];
+        if (x[0] === "inds" && S.sync.inds) copyToAll(true);          // on: every chart takes the active chart's
+        scheduleSave(); syncMenu(btn);
+      } };
     }).concat([{ label: (S.preClean ? "☑ " : "☐ ") + "Show pre-clean years (FX 2020-21, context only)", run: function () {
       S.preClean = !S.preClean; cells.forEach(function (c) { c.load(null); }); scheduleSave(); } }]), "Sync and data");
   }
@@ -1524,7 +1624,12 @@
       "<p class='muted'>Drawings: workspace/drawings/&lt;SYMBOL&gt;.json (UTC). Setups: workspace/setups/*.json. Exports: workspace/exports/. " +
       "Position tools add the net R after priceData's FTMO costs (market entry: the target pays 1 market fill, the stop 2).</p>" +
       "<p class='muted'>Alerts are checked by the server on priceData M1 BID bars, so they fire when priceData gets the bar " +
-      "(update_data.py), with this page closed too. Practice trades: workspace/practice/. Alert settings: workspace/alerts/ (git-ignored).</p>");
+      "(update_data.py), with this page closed too. Practice trades: workspace/practice/. Alert settings: workspace/alerts/ (git-ignored).</p>" +
+      // The chart library's licence asks for its NOTICE and a link to tradingview.com where users can see them; the
+      // logo on every chart was one way, this About line is the other (owner 2026-12-07: the logo off).
+      "<p class='muted about'>Charts: <b>TradingView Lightweight Charts™</b> 5.3, Copyright (c) 2025 TradingView, Inc., " +
+      "<a href='https://www.tradingview.com/' target='_blank' rel='noopener'>https://www.tradingview.com/</a> (Apache-2.0, lib/NOTICE-lightweight-charts.txt). " +
+      "Drawing tools: lightweight-charts-drawing 0.11.2 (MIT).</p>");
   }
 
   // ------------------------------------------------------------------ replay (one UTC cursor for every chart)
@@ -2248,6 +2353,11 @@
       "<span>Crosshair</span><select id='sCross'><option value='3'>dashed</option><option value='1'>dotted</option><option value='0'>solid</option><option value='2'>long dashes</option></select>" +
       "<span>Font size</span><input id='sFont' type='number' min='9' max='16' value='" + (k.font || 11) + "' style='width:60px'>" +
       "<span>Price scale</span><select id='sSide'><option value='right'>right</option><option value='left'>left</option></select>" +
+      "<b class='sh' id='sLayer'>Layer order and magnet</b><span class='muted small'>The crosshair always stays on top.</span>" +
+      "<span>Drawings</span><select id='sDraw'><option value='back'>behind the price (candles in front)</option><option value='front'>in front of the price</option></select>" +
+      "<span>Indicator lines</span><select id='sIndO'><option value='front'>in front of the price</option><option value='back'>behind the price</option></select>" +
+      "<span>Weak magnet reach</span><span><input id='sMag' type='number' min='4' max='80' value='" + magnetPx() + "' style='width:60px'> px <span class='muted small'>" +
+      "snaps to the nearest open / high / low / close within this distance (strong: always); hold Ctrl to flip it</span></span>" +
       "<b class='sh' id='sSess'>Sessions</b><span class='muted small'>Boxes on timeframes up to H1, in each market's own local time (DST included).</span>" +
       sess.map(function (x, i) {
         return "<span><label class='ck'><input type='checkbox' data-s='" + i + "' data-k='on'" + (x.on !== false ? " checked" : "") + "> <input data-s='" + i + "' data-k='name' value='" + esc(x.name) + "' style='width:90px'></label></span>" +
@@ -2264,6 +2374,8 @@
       "</select> <span class='muted small'>about 1 KB of memory a bar; scrolling always reaches all history</span></span>" +
       "</div><p><button class='tb on' id='sOk'>Apply</button> <button class='tb' id='sReset'>Reset to defaults</button></p>");
     $("sTheme").value = k.theme; $("sCross").value = String(k.crossStyle); $("sSide").value = k.scaleSide;
+    $("sDraw").value = k.drawOrder === "front" ? "front" : "back"; $("sIndO").value = k.indOrder === "back" ? "back" : "front";
+    if (focus === "layer") $("sLayer").scrollIntoView();
     var bgReset = false, gcReset = false;
     $("sBgR").onclick = function () { bgReset = true; $("sBg").value = THEMES[$("sTheme").value].bg; };
     $("sGcR").onclick = function () { gcReset = true; $("sGc").value = THEMES[$("sTheme").value].grid; };
@@ -2274,7 +2386,8 @@
       var th = THEMES[$("sTheme").value];
       S.look = { theme: $("sTheme").value, up: $("sUp").value, down: $("sDn").value, bg: bgReset || $("sBg").value === th.bg ? "" : $("sBg").value,
         gridV: $("sGv").checked, gridH: $("sGh").checked, gridColor: gcReset || $("sGc").value === th.grid ? "" : $("sGc").value,
-        crossStyle: +$("sCross").value, font: Math.max(9, Math.min(16, +$("sFont").value || 11)), scaleSide: $("sSide").value };
+        crossStyle: +$("sCross").value, font: Math.max(9, Math.min(16, +$("sFont").value || 11)), scaleSide: $("sSide").value,
+        drawOrder: $("sDraw").value, indOrder: $("sIndO").value, magnetPx: Math.max(4, Math.min(80, Math.round(+$("sMag").value) || MAGNET_PX)) };
       Array.prototype.forEach.call(document.querySelectorAll("#mBody [data-s]"), function (e) {
         var x = S.sessions[+e.dataset.s]; x[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value;
       });
@@ -2313,6 +2426,15 @@
       var d = c.dm.get(sel[0]);
       if (d && ALERT_KINDS[d.kind]) items.push({ label: "🔔 Alert on the selected " + (KIND_LABEL[d.kind] || d.kind).toLowerCase() + "…", run: function () {
         alertDialog({ symbol: sym, drawing: shiftDrawing(d, -OFF) }); } });
+      if (d) {                                       // visual order among the drawings (round 5, request 9)
+        var ids = c.dm.drawings().map(function (x) { return x.id; }), at = ids.indexOf(d.id), last = ids.length - 1;
+        [["Bring to front", last], ["Bring forward", at + 1], ["Send backward", at - 1], ["Send to back", 0]].forEach(function (o) {
+          if (at < 0 || o[1] < 0 || o[1] > last || o[1] === at) return;
+          items.push({ label: "⧉ " + o[0], run: function () { c.dm.reorder(d.id, o[1]); } });
+        });
+        items.push({ label: "Layer order (drawings " + (S.look.drawOrder === "front" ? "in front of" : "behind") + " the price)…",
+          run: function () { settingsModal("layer"); } });
+      }
     }
     items.push({ label: "Reset view (latest bars)", run: function () { if (R) c.showLatestReplay(); else c.showLatest(); c.chart.priceScale(scaleId()).applyOptions({ autoScale: true }); } });
     items.push({ label: (S.show.drawings ? "Hide" : "Show") + " drawings", run: function () { toggleShow("drawings"); } });
@@ -2366,10 +2488,10 @@
     $("symIn").onchange = function () { if (SYMS[$("symIn").value.toUpperCase()]) pickSymbol($("symIn").value); };
     $("tfMore").onclick = function () { tfMenu($("tfMore")); };
     Array.prototype.forEach.call(document.querySelectorAll("#styleSeg button"), function (b) {
-      b.onclick = function () { var c = activeCell(); c.cfg.style = b.dataset.style; c.makeSeries(); paintHeader(); scheduleSave(); };
+      b.onclick = function () { var c = activeCell(); c.cfg.style = b.dataset.style; c.makeSeries(); syncLook(c, "style"); paintHeader(); scheduleSave(); };
     });
     Array.prototype.forEach.call(document.querySelectorAll("#scaleSeg button"), function (b) {
-      b.onclick = function () { var c = activeCell(); c.cfg.scale = +b.dataset.scale; c.series.priceScale().applyOptions({ mode: c.cfg.scale }); paintHeader(); scheduleSave(); };
+      b.onclick = function () { var c = activeCell(); c.cfg.scale = +b.dataset.scale; c.series.priceScale().applyOptions({ mode: c.cfg.scale }); syncLook(c, "scale"); paintHeader(); scheduleSave(); };
     });
     Array.prototype.forEach.call(document.querySelectorAll("#tzSeg button"), function (b) { b.onclick = function () { setTZ(b.dataset.tz); }; });
     $("btnInd").onclick = indicatorsModal;
@@ -2553,7 +2675,7 @@
     scrubWindow: function () { return scrubWindow(); }, refreshAlerts: refreshAlerts, loadAll: function () { return activeCell().loadAll(); },
     practiceAt: function () { return PR ? PR.at : null; },
     cells: function () { return cells; }, state: function () { return S; }, setTZ: setTZ, pickSymbol: pickSymbol,
-    setLayout: function (k) { S.layout = k; buildGrid(); }, replayTo: replayTo, replayStep: replayStep, replayExit: replayExit,
+    setLayout: function (k) { S.layout = k; buildGrid(); }, addIndicator: function (id) { addIndicator(activeCell(), id); }, replayTo: replayTo, replayStep: replayStep, replayExit: replayExit,
     openSetups: openSetupFile, showSetupAt: showSetupAt, arm: arm, exportStatic: function () { return exportStatic(true); },
     setups: function () { return SETUPS; }, idle: function () {
       return new Promise(function (res) { (function w() { if (cells.length && cells.every(function (c) { return c.busy <= 0 && !c.paging; }) && !(R && (R.stepping || R.scrubBusy)) && !(PR && PR.walking)) setTimeout(res, 120); else setTimeout(w, 60); })(); });
