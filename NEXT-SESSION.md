@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phase 1 DONE (v0.8.1), Phase 2 next
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-2 DONE (v0.8.1, v0.9.0), Phase 3 next
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -36,7 +36,16 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
 - [x] Phase 1 (v0.8.1): B1-B4 and the layer order. What changed: CHANGELOG 0.8.1.
   - Hooks into the drawing plugin 0.11.2: `dm.magnetOf` is replaced per chart, and `dm.primitive.view.zOrder` is
     set (`setDrawLayer`). A plugin update that renames them makes `test_round5_fixes` fail.
-- [ ] Phase 2, speed (v0.9.0), per `docs/ROUND5_PLAN.md` §5. Then Phases 3-7, each on its own branch with a PR.
+- [ ] **Owner, 2026-12-07 (after Phase 1): "proceed to complete everything just make sure do tests and check code
+  efficiency and time taken to execute the program and its speed and data integrity and everything is proper".**
+  So: Phases 2-7, one stacked branch each (`round5-phase2` from `round5-phase1`, ...), each with tests, timings before /
+  after (in the CHANGELOG and `docs/ROUND5_PLAN.md` §10), and the data-integrity checks, then a PR.
+- [x] Phase 2, speed (v0.9.0), branch `round5-phase2`. Measured before and after: `docs/ROUND5_PLAN.md` §10.
+  Tests: `tests/test_round5_speed.py` (data integrity, with planted controls). Benchmark: `python tests/bench_round5.py`.
+  - Not built: the push stream. Keep-alive polling costs about 0.4 ms, and the live layer syncs once a second.
+  - The disk cache is `workspace/cache/frames/`; it is safe to delete.
+- [ ] Phase 3, desk. Phase 4, watchlist + live set (priceData). Phase 5, add a symbol (priceData). Phase 6, alerts.
+  Phase 7, setups guideline.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):

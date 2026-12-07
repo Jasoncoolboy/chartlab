@@ -20,6 +20,7 @@ midnight and never depend on where the loaded history starts.
 """
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections import OrderedDict
@@ -40,6 +41,22 @@ SECONDS = {**pricedata.PERIOD_SEC, **pricedata.BUILT_SEC, "W1": 7 * 86400, "MN":
 MAX_LIMIT = 100_000                # bars per request (a chart pages in up to this many at once when zoomed out)
 MAX_RANGE_M1 = 60 * 24 * 40        # M1 bars per replay request (40 days)
 CACHE_BYTES = 1_500_000_000        # frames kept in memory (an M1 frame of 1.8 M bars is ~90 MB)
+DISK_CACHE_BYTES = 3_000_000_000   # converted frames kept on disk (``cache_dir``), oldest use evicted first
+DISK_CACHE_VERSION = 1             # bump when the conversion (UTC, pre-clean, built bins) changes: old files are ignored
+M1_KEEP = 3                        # server-clock M1 frames kept for building (one per symbol)
+
+
+def _code_key() -> str:
+    """A fingerprint of the code that converts priceData files into frames (this file, ``pricedata.py``,
+    ``sources.py``): a cached frame made by other code is never used."""
+    import hashlib
+    h = hashlib.sha256()
+    for name in ("feeds.py", "pricedata.py", "sources.py"):
+        h.update((Path(__file__).resolve().parent / name).read_bytes())
+    return h.hexdigest()[:16]
+
+
+CODE_KEY = _code_key()
 
 
 def _sec(ts) -> int:
@@ -51,6 +68,30 @@ def _ts(sec) -> pd.Timestamp:
     return pd.Timestamp(int(sec), unit="s")
 
 
+BIN_KEYS = ("t", "o", "h", "l", "c", "v")
+
+
+def pack_binary(out: dict) -> bytes:
+    """A bars answer as bytes for the page (``&fmt=bin``, round 5): a uint32 (little-endian) header length, a JSON
+    header (every field but the arrays, plus ``arrays: [[name, n], ...]``), spaces to an 8-byte boundary, then each
+    array as little-endian float64. Exact: prices are the same doubles as in the frame, times are integers far below
+    2**53. ``core.js decodeBin`` reads it back. 100,000 bars: about 1 ms against ~140 ms for JSON (measured)."""
+    import struct
+    head, arrays = {}, []
+    for k, v in out.items():
+        if k in BIN_KEYS:
+            arrays.append((k, np.ascontiguousarray(v, dtype="<f8")))
+        elif k == "bins" and isinstance(v, dict):
+            for tf, arr in v.items():
+                arrays.append(("bins." + tf, np.ascontiguousarray(arr, dtype="<f8")))
+        else:
+            head[k] = v
+    head["arrays"] = [[name, int(len(a))] for name, a in arrays]
+    hb = json.dumps(head, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    hb += b" " * ((-(4 + len(hb))) % 8)
+    return b"".join([struct.pack("<I", len(hb)), hb] + [a.tobytes() for _, a in arrays])
+
+
 class FeedError(ValueError):
     """A request the feed refuses (unknown symbol / timeframe, bad window): the message says why."""
 
@@ -58,16 +99,51 @@ class FeedError(ValueError):
 class _Frame:
     __slots__ = ("t", "o", "h", "l", "c", "v", "pre_clean_until", "nbytes", "stamp", "notes", "live_from")
 
-    def __init__(self, df: pd.DataFrame, stamp):
-        self.t = (df.index.asi8 // 1_000_000_000).astype(np.int64)
-        self.o, self.h, self.l, self.c = (df[k].to_numpy(np.float64) for k in ("Open", "High", "Low", "Close"))
-        self.v = df["Volume"].to_numpy(np.float64) if "Volume" in df.columns else np.zeros(len(df))
-        until = df.attrs.get("pre_clean_until")
-        self.pre_clean_until = _sec(until) if until is not None else None
-        self.nbytes = sum(a.nbytes for a in (self.t, self.o, self.h, self.l, self.c, self.v))
+    def __init__(self, df: pd.DataFrame | None, stamp):
+        if df is not None:
+            self.t = (df.index.asi8 // 1_000_000_000).astype(np.int64)
+            self.o, self.h, self.l, self.c = (df[k].to_numpy(np.float64) for k in ("Open", "High", "Low", "Close"))
+            self.v = df["Volume"].to_numpy(np.float64) if "Volume" in df.columns else np.zeros(len(df))
+            until = df.attrs.get("pre_clean_until")
+            self.pre_clean_until = _sec(until) if until is not None else None
+            self.nbytes = sum(a.nbytes for a in (self.t, self.o, self.h, self.l, self.c, self.v))
         self.stamp = stamp
         self.notes = None
         self.live_from = None                   # UTC seconds of the first live bar (None: clean bars only)
+
+    # ---- the disk cache (round 5): the converted arrays, so a symbol's first chart skips parquet + UTC conversion
+    def save(self, path: Path, stamp_key) -> None:
+        """Write the arrays and what they were built from, atomically (a half-written file is never read)."""
+        meta = json.dumps({"v": DISK_CACHE_VERSION, "stamp": stamp_key, "pre_clean_until": self.pre_clean_until,
+                           "n": int(len(self.t))})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{threading.get_ident()}.tmp")
+        with open(tmp, "wb") as fh:
+            np.savez(fh, meta=np.array(meta), t=self.t, o=self.o, h=self.h, l=self.l, c=self.c, v=self.v)
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path, stamp_key, stamp) -> "_Frame | None":
+        """The cached frame when it was built from exactly these source files (paths, mtimes, sizes) by this cache
+        version, and passes the checks a fresh load passes (times strictly rising, equal lengths, finite prices,
+        high >= low); None otherwise (the caller rebuilds and overwrites it)."""
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                meta = json.loads(str(z["meta"]))
+                if meta.get("v") != DISK_CACHE_VERSION or meta.get("stamp") != stamp_key:
+                    return None
+                fr = cls(None, stamp)
+                fr.t, fr.o, fr.h, fr.l, fr.c, fr.v = (z[k] for k in ("t", "o", "h", "l", "c", "v"))
+        except Exception:                               # noqa: BLE001 - a damaged cache file (BadZipFile, ...) = rebuild
+            return None
+        n = len(fr.t)
+        if n != meta.get("n") or any(len(a) != n for a in (fr.o, fr.h, fr.l, fr.c, fr.v)) or fr.t.dtype != np.int64:
+            return None
+        if n and (np.any(np.diff(fr.t) <= 0) or not np.isfinite(fr.c).all() or np.any(fr.h < fr.l)):
+            return None
+        fr.pre_clean_until = meta.get("pre_clean_until")
+        fr.nbytes = sum(a.nbytes for a in (fr.t, fr.o, fr.h, fr.l, fr.c, fr.v))
+        return fr
 
     def extended(self, ext: pd.DataFrame) -> "_Frame":
         """A new frame: these bars followed by ``ext`` (UTC index, bars after the last one here)."""
@@ -87,11 +163,15 @@ class _Frame:
 class PriceDataFeed:
     """priceData bars on demand, cached in memory and re-read when priceData's files change."""
 
-    def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES, live=None):
+    def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES, live=None,
+                 cache_dir: str | Path | None = None, disk_cache_bytes: int = DISK_CACHE_BYTES):
         self.root = Path(root) if root else pricedata.DEFAULT_ROOT
         self.cache_bytes = cache_bytes
         self._frames: OrderedDict = OrderedDict()
-        self._m1_server: tuple | None = None          # (key, stamp, server-clock M1 frame), for building
+        self._m1: OrderedDict = OrderedDict()         # (symbol, pre_clean) -> (stamp, server-clock M1), for building
+        self.cache_dir = Path(cache_dir) if cache_dir else None     # converted frames on disk (None: memory only)
+        self.disk_cache_bytes = disk_cache_bytes
+        self.disk_hits = self.disk_misses = 0
         self._lock = threading.RLock()
         self._symbols = None
         self.live = live                              # a priceData LiveSync, or None (clean bars only)
@@ -110,7 +190,8 @@ class PriceDataFeed:
         if self._symbols is not None:
             return self._symbols
         out = []
-        for sym in (pricedata.manifest(self.root).get("symbols") or {}):
+        entries = pricedata.manifest(self.root).get("symbols") or {}       # one parse for the whole catalogue
+        for sym, info in entries.items():
             try:
                 cm = pricedata.cost_model(sym, self.root)
             except ValueError:
@@ -119,7 +200,8 @@ class PriceDataFeed:
             digits = int(round(-math.log10(point))) if point else None
             native = [tf for tf in NATIVE if self._path(sym, tf).exists()]
             built = list(BUILT) if "M1" in native else []
-            cf, pcf = pricedata.clean_from(sym, self.root), pricedata.pre_clean_from(sym, self.root)
+            info = info or {}
+            cf, pcf = pricedata.clean_from(sym, self.root, info=info), pricedata.pre_clean_from(sym, self.root, info=info)
             out.append({"symbol": sym, "digits": digits, "pip": cm.get("pip"), "point": point,
                         "clean_from": _sec(pricedata.server_to_utc(cf)) if cf is not None else None,
                         "pre_clean_from": _sec(pricedata.server_to_utc(pcf)) if pcf is not None else None,
@@ -165,7 +247,8 @@ class PriceDataFeed:
             if hit is not None and hit[0] == stamp:
                 return hit[1]
             after = sources.utc_to_ftmo_server(pd.DatetimeIndex([_ts(base.t[-1])]))[0]
-            ext = pricedata.live_extension(symbol, tf, after, self.root) if stamp[1] else None
+            m1 = self._m1_server_frame(symbol, False) if (stamp[1] and tf in BUILT) else None
+            ext = pricedata.live_extension(symbol, tf, after, self.root, clean_m1=m1) if stamp[1] else None
             if ext is None or ext.empty:
                 fr = base
             else:
@@ -185,8 +268,11 @@ class PriceDataFeed:
             if fr is not None and fr.stamp == stamp:
                 self._frames.move_to_end(key)
                 return fr
-            df = self._load(symbol, tf, bool(pre_clean))
-            fr = _Frame(df, stamp)
+            fr = self._disk_get(key, stamp)
+            if fr is None:
+                df = self._load(symbol, tf, bool(pre_clean))
+                fr = _Frame(df, stamp)
+                self._disk_put(key, stamp, fr)
             self._frames[key] = fr
             self._frames.move_to_end(key)
             total = sum(f.nbytes for f in self._frames.values())
@@ -205,22 +291,86 @@ class PriceDataFeed:
         return pricedata._tag_pre_clean(df, symbol, "utc", loaded, self.root)
 
     def _m1_server_frame(self, symbol: str, pre_clean: bool) -> pd.DataFrame:
+        """Server-clock M1 for building, kept for the last ``M1_KEEP`` symbols (one symbol thrashed when a layout
+        showed two symbols on built timeframes)."""
         key = (symbol, pre_clean)
         stamp = self._stamp(symbol, "M1")
-        if self._m1_server and self._m1_server[0] == key and self._m1_server[1] == stamp:
-            return self._m1_server[2]
+        hit = self._m1.get(key)
+        if hit is not None and hit[0] == stamp:
+            self._m1.move_to_end(key)
+            return hit[1]
         m1 = pricedata.load_frame(symbol, "M1", root=self.root, clock="server", pre_clean=pre_clean)
-        self._m1_server = (key, stamp, m1)
+        self._m1[key] = (stamp, m1)
+        self._m1.move_to_end(key)
+        while len(self._m1) > M1_KEEP:
+            self._m1.popitem(last=False)
         return m1
+
+    # ---------------------------------------------------------------- disk cache
+    def _disk_path(self, key) -> Path:
+        symbol, tf, pre = key
+        return self.cache_dir / f"{symbol}_{tf}_{'pre' if pre else 'clean'}.npz"
+
+    def _stamp_key(self, stamp, key) -> list:
+        """The stamp as the cache stores it: each source file's name, modification time and SIZE (a rewrite inside
+        one clock tick still changes the size or the next refresh's mtime), plus the manifest's (clean_from,
+        pre-clean years), the pre-clean file when it is used, and the conversion code's fingerprint."""
+        symbol, tf, pre = key
+        man = self.root / "data" / "clean" / "manifest.json"
+        files = [str(p) for p, _ in stamp] + [str(man)]
+        if pre:
+            src = "M1" if tf in BUILT else tf
+            files.append(str(self.root / "data" / "pre_clean" / symbol / f"{symbol}_{src}.parquet"))
+        out = [["code", CODE_KEY, 0]]
+        for f in files:
+            try:
+                st = Path(f).stat()
+                out.append([f, st.st_mtime_ns, st.st_size])
+            except FileNotFoundError:
+                out.append([f, 0, 0])
+        return out
+
+    def _disk_get(self, key, stamp):
+        if self.cache_dir is None:
+            return None
+        p = self._disk_path(key)
+        if not p.exists():
+            self.disk_misses += 1
+            return None
+        fr = _Frame.load(p, self._stamp_key(stamp, key), stamp)
+        if fr is None:
+            self.disk_misses += 1
+            return None
+        self.disk_hits += 1
+        try:
+            p.touch()                                   # recently used: evicted last
+        except OSError:
+            pass
+        return fr
+
+    def _disk_put(self, key, stamp, fr: _Frame) -> None:
+        if self.cache_dir is None:
+            return
+        try:
+            fr.save(self._disk_path(key), self._stamp_key(stamp, key))
+            files = sorted(self.cache_dir.glob("*.npz"), key=lambda q: q.stat().st_mtime)
+            total = sum(q.stat().st_size for q in files)
+            while total > self.disk_cache_bytes and len(files) > 1:
+                old = files.pop(0)
+                total -= old.stat().st_size
+                old.unlink(missing_ok=True)
+        except OSError:                                 # a full disk or a locked file: memory only, never an error
+            pass
 
     # ---------------------------------------------------------------- requests
     @staticmethod
-    def _pack(fr: _Frame, a: int, b: int) -> dict:
-        return {"t": fr.t[a:b].tolist(), "o": fr.o[a:b].tolist(), "h": fr.h[a:b].tolist(),
-                "l": fr.l[a:b].tolist(), "c": fr.c[a:b].tolist(), "v": fr.v[a:b].tolist()}
+    def _pack(fr: _Frame, a: int, b: int, raw: bool = False) -> dict:
+        """Bars a..b as lists (JSON), or with ``raw`` as numpy views (``pack_binary``)."""
+        cols = {"t": fr.t[a:b], "o": fr.o[a:b], "h": fr.h[a:b], "l": fr.l[a:b], "c": fr.c[a:b], "v": fr.v[a:b]}
+        return cols if raw else {k: v.tolist() for k, v in cols.items()}
 
     def bars(self, symbol: str, tf: str, *, before=None, after=None, limit: int = 3000,
-             pre_clean: bool = False) -> dict:
+             pre_clean: bool = False, raw: bool = False) -> dict:
         """``limit`` bars: those opening before ``before`` (UTC seconds; default: the latest bars), or with ``after``
         the first ones opening at or after it.
 
@@ -246,10 +396,11 @@ class PriceDataFeed:
                "pre_clean_until": fr.pre_clean_until, "built": tf in BUILT}
         if rev is not None:
             out["rev"] = rev
-        out.update(self._pack(fr, a, b))
+        out.update(self._pack(fr, a, b, raw))
         return out
 
-    def range(self, symbol: str, tf: str, start, end, *, pre_clean: bool = False, max_bars: int = MAX_LIMIT) -> dict:
+    def range(self, symbol: str, tf: str, start, end, *, pre_clean: bool = False, max_bars: int = MAX_LIMIT,
+              raw: bool = False) -> dict:
         """Bars opening in [start, end) (UTC seconds)."""
         symbol, tf = self._check(symbol, tf)
         fr = self.frame(symbol, tf, pre_clean)
@@ -258,10 +409,10 @@ class PriceDataFeed:
         if b - a > max_bars:
             raise FeedError(f"{symbol} {tf}: {b - a:,} bars in that window; at most {max_bars:,} per request")
         out = {"symbol": symbol, "tf": tf, "count": b - a, "pre_clean_until": fr.pre_clean_until}
-        out.update(self._pack(fr, a, b))
+        out.update(self._pack(fr, a, b, raw))
         return out
 
-    def bins(self, symbol: str, tfs, start, end, *, pre_clean: bool = False) -> dict:
+    def bins(self, symbol: str, tfs, start, end, *, pre_clean: bool = False, raw: bool = False) -> dict:
         """For replay: the M1 bars opening in [start, end) and, per timeframe, the UTC open of the bar each falls in.
 
         The bins are cut on the FTMO server clock as ``pricedata.aggregate_m1`` cuts them, so folding these M1 bars by
@@ -269,17 +420,17 @@ class PriceDataFeed:
         """
         symbol, _ = self._check(symbol, "M1")
         tfs = [self._check(symbol, tf)[1] for tf in tfs]
-        m1 = self.range(symbol, "M1", start, end, pre_clean=pre_clean, max_bars=MAX_RANGE_M1)
+        m1 = self.range(symbol, "M1", start, end, pre_clean=pre_clean, max_bars=MAX_RANGE_M1, raw=raw)
         utc = pd.DatetimeIndex(pd.to_datetime(np.asarray(m1["t"], dtype=np.int64), unit="s"))
         server = sources.utc_to_ftmo_server(utc)
-        m1["bins"] = {tf: self._bin_open(server, tf) for tf in tfs}
+        m1["bins"] = {tf: self._bin_open(server, tf, raw) for tf in tfs}
         return m1
 
     @staticmethod
-    def _bin_open(server: pd.DatetimeIndex, tf: str) -> list:
+    def _bin_open(server: pd.DatetimeIndex, tf: str, raw: bool = False):
         """UTC epoch seconds of the ``tf`` bin (server clock) that holds each server-clock M1 open."""
         if not len(server):
-            return []
+            return np.zeros(0, dtype=np.int64) if raw else []
         if tf == "M1":
             lab = server
         elif tf == "MN":
@@ -290,7 +441,8 @@ class PriceDataFeed:
         else:
             lab = server.floor(f"{SECONDS[tf]}s")   # every intraday rule divides a day: server midnight grid
         utc = sources.ftmo_server_to_utc(pd.DatetimeIndex(lab))
-        return (pd.DatetimeIndex(utc).asi8 // 1_000_000_000).tolist()
+        sec = pd.DatetimeIndex(utc).asi8 // 1_000_000_000
+        return sec if raw else sec.tolist()
 
     def notes(self, symbol: str, tf: str, *, pre_clean: bool = False, check: bool = True) -> list:
         """The data notes for one chart: priceData's verdict and ChartLab's own M1 check of the whole frame (+ the

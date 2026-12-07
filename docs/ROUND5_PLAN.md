@@ -1,6 +1,6 @@
 # ChartLab round 5: closer to TradingView (review and plan)
 
-**Status: PLAN, waiting for the owner's approval (2026-12-07). Nothing is built yet.**
+**Status: APPROVED 2026-12-07 with every default Q1-Q10. Progress and measured results: §10.**
 
 What this plan is based on:
 - every file of the workstation: `app.js`, `core.js`, `index.html`, `ws.css`, `server.py`, `feeds.py`,
@@ -523,3 +523,34 @@ can change: say which matters most.
 - Libraries, checked on npm on 2026-12-07: the vendored lightweight-charts 5.3.0 and lightweight-charts-drawing 0.11.2
   are the latest versions. Neither offers an option for the drawing layer or the magnet reach, hence the start-up
   changes in B2 and B3.
+
+## 10. Progress and results
+
+Owner, 2026-12-07, after Phase 1: "proceed to complete everything just make sure do tests and check code efficiency
+and time taken to execute the program and its speed and data integrity and everything is proper". One branch and
+pull request per phase, stacked; each version below is one phase.
+
+| phase | version | branch | state |
+|---|---|---|---|
+| 1 fixes B1-B4, layer order | 0.8.1 | `round5-phase1` | done, PR #7 |
+| 2 speed | 0.9.0 | `round5-phase2` | done |
+
+### Phase 2: measured (`python tests/bench_round5.py`)
+
+| measured on this PC, 2026-12-07 | before (v0.8.1) | after (v0.9.0) |
+|---|---|---|
+| first chart of a symbol, EURUSD M1 (new server, empty cache) | 2,202 ms | 646 ms |
+| the same once its converted frame is in the disk cache | — | 64 ms |
+| first chart of a built timeframe, EURUSD H2 (empty cache / cached) | 1,700 ms | 501 ms / 10 ms |
+| a symbol-name check (`parquet_path`) for one of the 24 symbols outside the old list | 4.0 ms | 0.03 ms |
+| the watchlist's `quotes()` for all 33 symbols, warm | 107 ms | 1.8 ms |
+| 200 small requests from one client | 223 ms (a new connection each) | 86 ms (keep-alive) |
+| 100,000 M1 bars over HTTP | 162 ms, 4.76 MB JSON | 9 ms, 4.80 MB binary |
+| a completed live bar on a 3,000-bar chart (EMA, BB, RSI) | 11 ms | 1.4 ms |
+| a completed live bar on a 100,000-bar chart | 411 ms | 39 ms |
+| the forming bar ticking, 100,000 bars | 1.8 ms (indicators did not follow it) | 15 ms (they do) |
+| core.js on 100,000 bars: WMA 20 / Donchian 20 / RSI 14 | 4.7 / 14.3 / 6.8 ms | 2.2 / 9.2 / 2.8 ms |
+| a static page's encoding, 300,000 bars | 1,301 ms | 450 ms |
+
+Not built: the push stream (§3.2). With keep-alive a poll costs about 0.4 ms. The live layer syncs once a second
+anyway.

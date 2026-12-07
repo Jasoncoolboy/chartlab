@@ -95,26 +95,53 @@ def manifest(root: str | Path | None = None) -> dict:
         return {}
 
 
+_SYMBOL_SETS: dict = {}
+
+
+def symbols(root: str | Path | None = None, *, fresh: bool = False) -> tuple:
+    """Every symbol priceData lists (its manifest's ``symbols``, 33 since 2026-10-07), in the manifest's order.
+
+    Kept per (path, mtime, size) of the manifest: checking a symbol name happens several times per frame load (8 x
+    per built timeframe) and parsing the 523 KB manifest costs ~4 ms each time (measured 2026-12-07, round 5). Only a
+    MISS can be stale (a symbol added within one clock tick of the last read), so ``parquet_path`` re-reads the file
+    on a miss (``fresh=True``) before refusing a name; a hit is never wrong, as priceData never drops a symbol.
+    """
+    path = Path(root or DEFAULT_ROOT) / "data" / "clean" / "manifest.json"
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return ()
+    key, stamp = str(path), (st.st_mtime_ns, st.st_size)
+    hit = _SYMBOL_SETS.get(key)
+    if hit is not None and hit[0] == stamp and not fresh:
+        return hit[1]
+    out = tuple((manifest(root).get("symbols") or {}).keys())
+    _SYMBOL_SETS[key] = (stamp, out)
+    return out
+
+
 def symbol_manifest(symbol: str, root: str | Path | None = None) -> dict | None:
     """The manifest entry of ``symbol``, or None."""
     return (manifest(root).get("symbols") or {}).get(symbol.upper())
 
 
-def clean_from(symbol: str, root: str | Path | None = None) -> pd.Timestamp | None:
-    """First server-time day of ``symbol``'s verified-clean years: ``data/clean`` starts there."""
-    info = symbol_manifest(symbol, root) or {}
+def clean_from(symbol: str, root: str | Path | None = None, *, info: dict | None = None) -> pd.Timestamp | None:
+    """First server-time day of ``symbol``'s verified-clean years: ``data/clean`` starts there. ``info``: the
+    symbol's manifest entry when the caller has already read it (one parse for a whole catalogue)."""
+    info = info if info is not None else (symbol_manifest(symbol, root) or {})
     return pd.Timestamp(info["clean_from"]) if info.get("clean_from") else None
 
 
-def pre_clean_from(symbol: str, root: str | Path | None = None) -> pd.Timestamp | None:
+def pre_clean_from(symbol: str, root: str | Path | None = None, *, info: dict | None = None) -> pd.Timestamp | None:
     """First server-time day of the pre-clean years whose PRICES priceData verified clean.
 
     Those years sit in ``data/pre_clean`` because their spreads were placeholders;
     their bars match M1 exactly. The manifest's ``price_clean_from``, moved past
     any whole year before ``clean_from`` whose per-year verdict is not
-    ``price_clean``. None when there are none (XAUUSD / XAGUSD / BTCUSD) or no manifest.
+    ``price_clean``. None when there are none (XAUUSD / XAGUSD / BTCUSD) or no manifest. ``info`` as in
+    ``clean_from``.
     """
-    info = symbol_manifest(symbol, root) or {}
+    info = info if info is not None else (symbol_manifest(symbol, root) or {})
     cf, pcf = info.get("clean_from"), info.get("price_clean_from")
     if not cf or not pcf:
         return None
@@ -301,10 +328,14 @@ def live_module(root: str | Path | None = None):
     return importlib.import_module(package(root).__name__ + ".live")
 
 
-def live_extension(symbol: str, timeframe: str, after, root: str | Path | None = None) -> pd.DataFrame:
+def live_extension(symbol: str, timeframe: str, after, root: str | Path | None = None,
+                   clean_m1: pd.DataFrame | None = None) -> pd.DataFrame:
     """Server-clock bars of ``timeframe`` opening after the clean bar ``after`` (server time), from priceData's live
     layer: priceData's own ``extension`` for its nine timeframes; ChartLab's built ones (M2..H12) from the same M1
-    (clean M1 from the next bin + live) with ``aggregate_m1``. Complete bars only. Empty when nothing is live."""
+    (clean M1 from the next bin + live) with ``aggregate_m1``. Complete bars only. Empty when nothing is live.
+    ``clean_m1``: the symbol's clean server-clock M1 when the caller already holds it (``load_frame(...,
+    clock="server")``, the feed's build cache); otherwise its tail is read from the parquet file (round 5: once a
+    live minute per built chart)."""
     tf = timeframe.upper()
     base = Path(root or DEFAULT_ROOT)
     live = live_module(root)
@@ -316,7 +347,10 @@ def live_extension(symbol: str, timeframe: str, after, root: str | Path | None =
     if lv.empty:
         return lv
     start = bin_end(after, tf)
-    clean_m1 = pd.read_parquet(parquet_path(symbol, "M1", root), filters=[("Datetime", ">=", pd.Timestamp(start))])
+    if clean_m1 is None:
+        clean_m1 = pd.read_parquet(parquet_path(symbol, "M1", root), filters=[("Datetime", ">=", pd.Timestamp(start))])
+    else:
+        clean_m1 = clean_m1[clean_m1.index >= pd.Timestamp(start)]
     tail = lv[lv.index > clean_m1.index[-1]] if len(clean_m1) else lv[lv.index >= start]
     m1 = pd.concat([clean_m1[list(lv.columns)], tail]) if len(clean_m1) else tail
     if m1.empty:
@@ -498,8 +532,9 @@ def describe_check(symbol: str, results: dict) -> list:
 
 def parquet_path(symbol: str, timeframe: str, root: str | Path | None = None) -> Path:
     symbol, timeframe = symbol.upper(), timeframe.upper()
-    if symbol not in SYMBOLS and symbol not in (manifest(root).get("symbols") or {}):    # + every symbol priceData lists (33 since 2026-10-07)
-        raise ValueError(f"unknown symbol {symbol!r}; priceData has {', '.join(SYMBOLS)}")
+    if symbol not in SYMBOLS and symbol not in symbols(root) and symbol not in symbols(root, fresh=True):
+        listed = symbols(root) or SYMBOLS
+        raise ValueError(f"unknown symbol {symbol!r}; priceData has {', '.join(listed)}")
     if timeframe not in TIMEFRAMES:
         raise ValueError(f"unknown timeframe {timeframe!r}; priceData has {', '.join(TIMEFRAMES)}")
     return Path(root or DEFAULT_ROOT) / "data" / "clean" / symbol / f"{symbol}_{timeframe}.parquet"

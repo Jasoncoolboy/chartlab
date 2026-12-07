@@ -234,6 +234,11 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                  engine: alerts.AlertEngine, hooks=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = f"ChartLab/{__version__}"
+        # HTTP/1.1 keep-alive (round 5): the page's polls and bar pages reuse a connection instead of opening one each
+        # time. Every answer carries Content-Length (``_send``); a request body is always read or the connection
+        # closed (``_drain``). An idle connection is closed after ``timeout`` seconds, freeing its thread.
+        protocol_version = "HTTP/1.1"
+        timeout = 60
 
         def log_message(self, fmt, *args):          # quiet: errors are logged in _fail
             pass
@@ -264,7 +269,29 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
             self._send(status, json.dumps(data, separators=(",", ":"), allow_nan=False).encode("utf-8"),
                        "application/json; charset=utf-8")
 
+        def _drain(self):
+            """A body the route did not read is read here (up to MAX_BODY), or the connection is closed: left in the
+            stream, it would be parsed as the next request."""
+            if getattr(self, "_body_read", False):
+                return
+            self._body_read = True
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0 or n > MAX_BODY or self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+            elif n:
+                self.rfile.read(n)
+
+        def _bars(self, out: dict):
+            """A bars answer: binary with ``fmt=bin`` (``feeds.pack_binary``), else JSON."""
+            if getattr(self, "_bin", False):
+                return self._send(200, feeds.pack_binary(out), "application/octet-stream")
+            return self._json(out)
+
         def _fail(self, exc: Exception):
+            self._drain()
             if isinstance(exc, HttpError):
                 return self._json({"error": str(exc)}, exc.status)
             if isinstance(exc, alerts.SendError):
@@ -278,6 +305,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
             n = int(self.headers.get("Content-Length") or 0)
             if n > MAX_BODY:
                 raise HttpError(413, f"body over {MAX_BODY // 1024 // 1024} MB")
+            self._body_read = True
             raw = self.rfile.read(n) if n else b""
             try:
                 return json.loads(raw.decode("utf-8") or "null")
@@ -292,11 +320,14 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
 
         # ------------------------------------------------------------ routes
         def do_GET(self):
+            self._body_read, self._bin = False, False
             try:
+                self._drain()
                 if not self._host_ok():
                     raise HttpError(403, "this server answers 127.0.0.1 / localhost only")
                 url = urlsplit(self.path)
                 path, q = url.path, parse_qs(url.query)
+                self._bin = _str(q, "fmt") == "bin"
                 if path == "/favicon.ico":                # exported static pages ask for it
                     return self._send(204, b"", "image/x-icon", cache=True)
                 if path in ("/", "/index.html"):
@@ -321,19 +352,19 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     syms = [x for x in (_str(q, "symbols") or "").split(",") if x] or None
                     return self._json({"quotes": feed.quotes(syms), "live": feed.live is not None})
                 if path == "/api/bars":
-                    return self._json(feed.bars(_str(q, "symbol", required=True), _str(q, "tf", required=True),
+                    return self._bars(feed.bars(_str(q, "symbol", required=True), _str(q, "tf", required=True),
                                                 before=_int(q, "before"), after=_int(q, "after"),
                                                 limit=_int(q, "limit", 3000),
-                                                pre_clean=_flag(q, "pre_clean")))
+                                                pre_clean=_flag(q, "pre_clean"), raw=self._bin))
                 if path == "/api/range":
-                    return self._json(feed.range(_str(q, "symbol", required=True), _str(q, "tf", required=True),
+                    return self._bars(feed.range(_str(q, "symbol", required=True), _str(q, "tf", required=True),
                                                  _int(q, "from", required=True), _int(q, "to", required=True),
-                                                 pre_clean=_flag(q, "pre_clean")))
+                                                 pre_clean=_flag(q, "pre_clean"), raw=self._bin))
                 if path == "/api/bins":
                     tfs = [t for t in (_str(q, "tfs", "") or "").split(",") if t]
-                    return self._json(feed.bins(_str(q, "symbol", required=True), tfs,
+                    return self._bars(feed.bins(_str(q, "symbol", required=True), tfs,
                                                 _int(q, "from", required=True), _int(q, "to", required=True),
-                                                pre_clean=_flag(q, "pre_clean")))
+                                                pre_clean=_flag(q, "pre_clean"), raw=self._bin))
                 if path == "/api/notes":
                     return self._json({"notes": feed.notes(_str(q, "symbol", required=True),
                                                            _str(q, "tf", required=True),
@@ -384,6 +415,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
         do_HEAD = do_GET
 
         def do_PUT(self):
+            self._body_read = False
             try:
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
@@ -422,6 +454,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 return self._fail(exc)
 
         def do_POST(self):
+            self._body_read = False
             try:
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
@@ -463,7 +496,9 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 return self._fail(exc)
 
         def do_DELETE(self):
+            self._body_read = False
             try:
+                self._drain()
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
                 path = urlsplit(self.path).path
@@ -477,19 +512,33 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
     return Handler
 
 
+class ChartLabServer(ThreadingHTTPServer):
+    """The stdlib threading server, quiet about clients that go away: with keep-alive (HTTP/1.1) a closed tab or a
+    dropped connection resets the socket while its thread waits for the next request, and the stdlib prints a
+    traceback for each one. Anything else is still printed."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=None,
                 alert_engine: bool = True, alert_interval: float | None = None, live=None) -> ThreadingHTTPServer:
     """The server, bound to 127.0.0.1 (``port=0`` picks a free port: ``server.server_address[1]``).
 
     ``alert_engine=False`` keeps the alert thread off (tests drive ``srv.alert_engine.check()`` themselves).
     ``live``: a priceData ``LiveSync`` (already started) for live mode."""
-    feed = feed or feeds.PriceDataFeed(root, live=live)
     ws = Workspace(Path(workspace) if workspace else DEFAULT_WORKSPACE)
+    # converted frames are kept in the workspace (git-ignored), checked against their source files on every use
+    feed = feed or feeds.PriceDataFeed(root, live=live, cache_dir=ws.path / "cache" / "frames")
     store = alerts.AlertStore(ws.path / "alerts")
     engine = alerts.AlertEngine(feed, store, interval=alert_interval)
     port_ref = [port]
     hooks = {"open_terminal": lambda: terminal.open_terminal(root)}      # tests replace it (never a real start)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks))
+    srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks))
     port_ref[0] = srv.server_address[1]
     srv.daemon_threads = True
     srv.feed, srv.workspace, srv.alert_store, srv.alert_engine, srv.hooks = feed, ws, store, engine, hooks

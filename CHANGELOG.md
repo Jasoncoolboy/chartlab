@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
+Round 5, Phase 2: speed (plan §3.2). Owner, 2026-12-07: "make sure do tests and check code efficiency and time taken
+to execute the program and its speed and data integrity". Every change keeps each bar exactly the bar priceData holds,
+shown by `tests/test_round5_speed.py` (planted controls included). Numbers from `python tests/bench_round5.py`:
+
+| measured on this PC, 2026-12-07 | before (v0.8.1) | after (v0.9.0) |
+|---|---|---|
+| first chart of a symbol, EURUSD M1 (new server, empty cache) | 2,202 ms | 646 ms |
+| the same once its converted frame is in the disk cache | — | 64 ms |
+| first chart of a built timeframe, EURUSD H2 (empty cache / cached) | 1,700 ms | 501 ms / 10 ms |
+| a symbol-name check (`parquet_path`) for one of the 24 symbols outside the old list | 4.0 ms | 0.03 ms |
+| the watchlist's `quotes()` for all 33 symbols, warm | 107 ms | 1.8 ms |
+| 200 small requests from one client | 223 ms (a new connection each) | 86 ms (keep-alive) |
+| 100,000 M1 bars over HTTP | 162 ms, 4.76 MB JSON | 9 ms, 4.80 MB binary |
+| a completed live bar on a 3,000-bar chart (EMA, BB, RSI) | 11 ms | 1.4 ms |
+| a completed live bar on a 100,000-bar chart | 411 ms | 39 ms |
+| the forming bar ticking, 100,000 bars | 1.8 ms (indicators did not follow it) | 15 ms (they do) |
+| core.js on 100,000 bars: WMA 20 / Donchian 20 / RSI 14 | 4.7 / 14.3 / 6.8 ms | 2.2 / 9.2 / 2.8 ms |
+| a static page's encoding, 300,000 bars | 1,301 ms | 450 ms |
+
+### Changed
+
+- **The page updates only what changed.** A live minute, the forming bar and a replay step put only the changed bars
+  and indicator values on the chart (`Cell.applyTail`), instead of rebuilding every series. Indicators now follow the
+  forming bar. Bars or times that do not line up fall back to a full rebuild. A page test checks that after 120 live
+  steps the chart and every indicator series equal a full rebuild, in candles, Heikin Ashi and line. Two planted
+  defects (indicators left behind, a wrong bar) are caught.
+- **Bars travel as binary** (`&fmt=bin`, `feeds.pack_binary` / `core.js decodeBin`): little-endian float64, exactly
+  the frame's doubles. Python and core.js both decode them to the JSON answer, bit for bit. Errors stay JSON.
+- **HTTP/1.1 keep-alive.** A request body the server did not read is read or the connection closed, so it can never
+  become the next request (tested). Idle connections close after 60 s; clients that drop a connection no longer print
+  tracebacks.
+- **A disk cache of converted frames** in `workspace/cache/frames/` (git-ignored, at most 3 GB, least recently used
+  first out). A file is used only if it was made from the same source files (path, modification time, size), the same
+  manifest and the same conversion code. It must also pass the checks a fresh load makes: times strictly rising, equal
+  lengths, finite prices, high >= low. A rewritten parquet, a truncated file and a file with times going backwards
+  were each planted, and each was rebuilt.
+- **priceData's symbol list is read once per manifest version** (`pricedata.symbols`). Checking a name had parsed the
+  523 KB manifest each time, 8 times per built timeframe. A missed name is re-checked against a fresh read before it
+  is refused, and the error lists priceData's own symbols.
+- **The M1 used to build M2..H12 is kept for 3 symbols** (it was 1, so two symbols on built timeframes reloaded M1 in
+  turn). Live mode reuses it for built timeframes instead of reading parquet every minute.
+- **core.js: O(n) rolling maths.** WMA and the standard deviation use running sums, recomputed exactly every 256 bars
+  so rounding cannot drift. Highest / lowest use a monotonic queue (exact). RSI is one pass with bit-identical values.
+  Node tests compare each with the plain loop it replaced on 100,000 bars at three price levels. The cut test (no
+  look-ahead) and the pandas parity test still pass.
+- **Static pages: faster encoding.** `chart.encode_block` packs with `array` and checks each distinct price once for
+  the precision (the same bytes). `chart.validate` finds the first out-of-order time without a Python index loop.
+  Still standard library only.
+
+### Not done, and why
+
+- The server-sent events stream (plan §3.2) was not built. With keep-alive a poll costs about 0.4 ms. The live layer
+  itself syncs once a second, so a push would not show a bar sooner. Polling stays.
 ## [0.8.1] - 2026-12-07
 
 Round 5, Phase 1 (owner, 2026-12-07; plan `docs/ROUND5_PLAN.md`, approved with every default). Each fix has a page test

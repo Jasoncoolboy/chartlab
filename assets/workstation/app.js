@@ -111,6 +111,8 @@
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function api(path, opts) {
     return fetch(path, opts).then(function (r) {
+      if (r.ok && (r.headers.get("Content-Type") || "").indexOf("application/octet-stream") === 0)
+        return r.arrayBuffer().then(C.decodeBin);          // bars as binary (&fmt=bin, round 5)
       return r.json().then(function (j) {
         if (!r.ok) { var e = new Error(j && j.error || ("HTTP " + r.status)); e.status = r.status; e.body = j; throw e; }
         return j;
@@ -452,6 +454,31 @@
     for (i = 0; i < n; i++) out[i] = { time: B.t[i] + OFF, open: B.o[i], high: B.h[i], low: B.l[i], close: B.c[i], volume: B.v[i] };
     return out;
   };
+  /** Bar i as the chart wants it, in the current style; Heikin Ashi reads the chart's bar i-1 (this.lwc). */
+  Cell.prototype.barAt = function (i) {
+    var B = this.B, st = this.cfg.style, t = B.t[i] + OFF;
+    if (st === "heikin") {
+      var p = i > 0 ? this.lwc[i - 1] : null, hc = (B.o[i] + B.h[i] + B.l[i] + B.c[i]) / 4;
+      var ho = p ? (p.open + p.close) / 2 : (B.o[i] + B.c[i]) / 2;
+      return { time: t, open: ho, high: Math.max(B.h[i], ho, hc), low: Math.min(B.l[i], ho, hc), close: hc, volume: B.v[i] };
+    }
+    if (st === "line" || st === "area") return { time: t, value: B.c[i], open: B.o[i], high: B.h[i], low: B.l[i], close: B.c[i], volume: B.v[i] };
+    return { time: t, open: B.o[i], high: B.h[i], low: B.l[i], close: B.c[i], volume: B.v[i] };
+  };
+  /** Bars k0.. changed or were added (a live minute, a replay step): put only those on the chart and its indicators
+   *  (round 5: a completed live bar on 100,000 bars took ~410 ms as a full rebuild). Bars before k0 must be the ones
+   *  the chart already shows (same times); otherwise, or when bars went away, it rebuilds in full. Indicator values
+   *  before k0 cannot change: each reads bars up to its own only (the cut test in workstation_core.test.js). */
+  Cell.prototype.applyTail = function (k0) {
+    var B = this.B, n = B.t.length, lwc = this.lwc, i;
+    if (!lwc || k0 < 0 || k0 > lwc.length || n < lwc.length || n === 0) { this.setData(true); return false; }
+    for (i = k0; i < lwc.length; i++) if (lwc[i].time !== B.t[i] + OFF) { this.setData(true); return false; }
+    for (i = k0; i < n; i++) { var bar = this.barAt(i); lwc[i] = bar; this.series.update(bar); }
+    if (this.tbars) { this.tbars.length = Math.min(this.tbars.length, k0); for (i = this.tbars.length; i < n; i++) this.tbars[i] = { time: lwc[i].time }; }
+    if (!this.updateIndsTail(k0)) this.rebuildInds();
+    if (!this.hover) this.legendBar(null);
+    return true;
+  };
   Cell.prototype.setData = function (keepView) {
     var lr = keepView ? this.chart.timeScale().getVisibleLogicalRange() : null;
     this.series.setData(this.refreshBars());
@@ -462,7 +489,7 @@
   };
   Cell.prototype.setBusy = function (on) { this.busy += on ? 1 : -1; this.busyEl.classList.toggle("hide", this.busy <= 0); };
   Cell.prototype.url = function (extra) {
-    return "/api/bars?symbol=" + encodeURIComponent(this.cfg.symbol) + "&tf=" + this.cfg.tf + (S.preClean ? "&pre_clean=1" : "") + extra;
+    return "/api/bars?symbol=" + encodeURIComponent(this.cfg.symbol) + "&tf=" + this.cfg.tf + (S.preClean ? "&pre_clean=1" : "") + "&fmt=bin" + extra;
   };
   /** Load the symbol / timeframe: the latest bars, or a window around UTC time `at`. */
   Cell.prototype.load = function (at, view) {
@@ -521,22 +548,11 @@
     }
     var f = j.forming; this.liveForm = null;
     if (f && f.t > last && !j.more) { B.t.push(f.t); B.o.push(f.o); B.h.push(f.h); B.l.push(f.l); B.c.push(f.c); B.v.push(f.v); this.liveForm = f.t; }
-    var n1 = B.t.length;
-    if (added || n1 !== n0 || (!formingShown && this.liveForm)) {   // a bar completed, appeared or went: rebuild once
-      this.setData(true);
-      if (added) { this.loadLevels(); paintStatus(); }
-      return;
-    }
-    if (!this.liveForm) return;
-    var k = n1 - 1, st = this.cfg.style, bar;               // only the forming bar changed: update it in place
-    if (st === "heikin") {
-      var p = this.lwc[k - 1], hc = (B.o[k] + B.h[k] + B.l[k] + B.c[k]) / 4, ho = p ? (p.open + p.close) / 2 : (B.o[k] + B.c[k]) / 2;
-      bar = { time: B.t[k] + OFF, open: ho, high: Math.max(B.h[k], ho, hc), low: Math.min(B.l[k], ho, hc), close: hc, volume: B.v[k] };
-    } else if (st === "line" || st === "area") bar = { time: B.t[k] + OFF, value: B.c[k], open: B.o[k], high: B.h[k], low: B.l[k], close: B.c[k], volume: B.v[k] };
-    else bar = { time: B.t[k] + OFF, open: B.o[k], high: B.h[k], low: B.l[k], close: B.c[k], volume: B.v[k] };
-    this.lwc[k] = bar;
-    this.series.update(bar);
-    if (!this.hover) this.legendBar(null);
+    var n1 = B.t.length, k0 = formingShown ? n0 - 1 : n0;
+    if (n1 === n0 && !formingShown && !this.liveForm) return;            // nothing new
+    if (n1 < n0) this.setData(true);                                      // a bar went away: rebuild
+    else this.applyTail(k0);                                              // the forming bar and any new bars only
+    if (added) { this.computeOverlay(); this.loadLevels(); paintStatus(); }
   };
   Cell.prototype.showLatest = function () {
     var n = this.B.t.length;
@@ -626,10 +642,7 @@
         if (o.histogram) {
           s = ch.addSeries(L.HistogramSeries, { priceFormat: fmt, priceLineVisible: false, lastValueVisible: false, base: 0, priceScaleId: sid }, pi);
           var data = [];
-          for (var i = 0; i < B.t.length; i++) if (o.values[i] !== null && o.values[i] !== undefined) {
-            data.push({ time: B.t[i] + OFF, value: o.values[i], color: o.updown ? (B.c[i] >= B.o[i] ? "rgba(38,166,154,.55)" : "rgba(239,83,80,.55)")
-              : (o.values[i] >= 0 ? "rgba(38,166,154,.6)" : "rgba(239,83,80,.6)") });
-          }
+          for (var i = 0; i < B.t.length; i++) if (o.values[i] !== null && o.values[i] !== undefined && isFinite(o.values[i])) data.push(self.histPoint(o, i));
           s.setData(data);
         } else {
           s = ch.addSeries(L.LineSeries, { color: col, lineWidth: own ? 1.5 : (ind.id === "EMA" || ind.id === "SMA" ? 2 : 1),
@@ -651,6 +664,32 @@
     // Layer order: indicator lines over the price (the default) or the price over them (Settings > Layer order)
     try { this.series.setSeriesOrder(S.look.indOrder === "back" ? 1e6 : 0); } catch (e) { /* older chart library */ }
     this.legendBar(null);
+  };
+  /** A histogram point of indicator output `o` at bar i (its colour from the value, or the bar's direction). */
+  Cell.prototype.histPoint = function (o, i) {
+    var B = this.B, v = o.values[i];
+    return { time: B.t[i] + OFF, value: v, color: o.updown ? (B.c[i] >= B.o[i] ? "rgba(38,166,154,.55)" : "rgba(239,83,80,.55)")
+      : (v >= 0 ? "rgba(38,166,154,.6)" : "rgba(239,83,80,.6)") };
+  };
+  /** The indicators after bars k0.. changed: recompute (O(n), causal) and put only values k0.. on their series.
+   *  False when the shape changed (the caller rebuilds). */
+  Cell.prototype.updateIndsTail = function (k0) {
+    var B = this.B, n = B.t.length, self = this, ok = true;
+    this.indSeries.forEach(function (o) {
+      if (!ok) return;
+      var outs = o.def.calc(B, o.ind.params);
+      if (outs.length !== o.series.length) { ok = false; return; }
+      outs.forEach(function (out, j) {
+        var s = o.series[j];
+        for (var i = Math.max(0, k0); i < n; i++) {
+          var v = out.values[i];
+          if (v === null || v === undefined || !isFinite(v)) continue;
+          s.update(out.histogram ? self.histPoint(out, i) : { time: B.t[i] + OFF, value: v });
+        }
+      });
+      o.outs = outs;
+    });
+    return ok;
   };
   Cell.prototype.points = function (vals) {
     var B = this.B, o = [];
@@ -1670,7 +1709,7 @@
     var o = []; cells.forEach(function (c) { if (c.cfg.symbol === sym && o.indexOf(c.cfg.tf) < 0) o.push(c.cfg.tf); }); return o;
   }
   function binsUrl(sym, tfs, from, to) {
-    return "/api/bins?symbol=" + sym + "&tfs=" + tfs.join(",") + "&from=" + from + "&to=" + to + (S.preClean ? "&pre_clean=1" : "");
+    return "/api/bins?symbol=" + sym + "&tfs=" + tfs.join(",") + "&from=" + from + "&to=" + to + (S.preClean ? "&pre_clean=1" : "") + "&fmt=bin";
   }
   function pushAll(dst, src) { for (var i = 0; i < src.length; i += 8192) Array.prototype.push.apply(dst, src.slice(i, i + 8192)); }
   /** The symbol's M1 buffer, reaching back past the start of every forming bar of its charts. One fetch at a time. */
@@ -1777,12 +1816,8 @@
         if (!c.fold || c.fold.buf !== R.buf[c.cfg.symbol]) { replayAddCell(c); return; }   // its buffer was replaced
         var n0 = c.B.t.length;
         if (!replayAdvanceCell(c, R.cursor)) return;
-        if (c.B.t.length - n0 > 50 || c.cfg.style === "heikin") c.setData(true);
-        else {
-          var bars = c.refreshBars();
-          for (var i = Math.max(0, n0 - 1); i < bars.length; i++) c.series.update(bars[i]);
-          c.rebuildInds();
-        }
+        if (c.B.t.length - n0 > 50) c.setData(true);
+        else c.applyTail(Math.max(0, n0 - 1));               // the forming bar and the bars it completed only
         c.drawSetup(); c.computeOverlay(); c.loadLevels();
       });
       var big = Object.keys(R.buf).some(function (k) { var b = R.buf[k]; return b && !b.then && b.m.t.length > BUF_MAX; });
@@ -1966,7 +2001,7 @@
     function chunk(from) {
       if (from >= b) return Promise.resolve(out);
       var to = Math.min(b, from + 60 * DAY);
-      return api("/api/range?symbol=" + sym + "&tf=M1&from=" + from + "&to=" + to + (S.preClean ? "&pre_clean=1" : "")).then(function (j) {
+      return api("/api/range?symbol=" + sym + "&tf=M1&from=" + from + "&to=" + to + (S.preClean ? "&pre_clean=1" : "") + "&fmt=bin").then(function (j) {
         ["t", "o", "h", "l", "c"].forEach(function (k) { pushAll(out[k], j[k]); });
         return chunk(to);
       });

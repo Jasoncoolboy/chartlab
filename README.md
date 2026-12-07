@@ -92,7 +92,7 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.8.1)
+## Workstation: a local TradingView-style desk (v0.9.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
@@ -141,12 +141,12 @@ Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del
 line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical line, **Alt+F** fib retracement,
 **Alt+Shift+R** rectangle.
 
-API (JSON, times in UTC epoch seconds): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1]`,
+API (JSON, times in UTC epoch seconds; HTTP/1.1 keep-alive): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1][&fmt=bin]`,
 `/api/range`, `/api/bins` (replay), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
 `GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
 /api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
-revision it was loaded at): a stale one gets 409 with the saved drawings. The workspace
+revision it was loaded at): a stale one gets 409 with the saved drawings. `&fmt=bin` on `/api/bars`, `/api/range` and `/api/bins` answers in binary (`feeds.pack_binary`: a uint32 header length, a JSON header naming the arrays, then little-endian float64 arrays; `core.js decodeBin` reads it): the same numbers, about 15 times faster for 100,000 bars. Converted frames are cached in `workspace/cache/frames/` (checked against their source files on every use; delete the folder at any time). The workspace
 folder (`--workspace`, default `chartlab/workspace`) is git-ignored. Libraries: lightweight-charts 5.3.0 and
 lightweight-charts-drawing 0.11.2, vendored and pinned (`assets/workstation/lib/README.md`). Test handle in the console:
 `WS.debug()`.
@@ -489,7 +489,16 @@ local fakes (no real message is sent). `test_live_feed.py` checks live mode on r
 - the crosshair's pixels show inside a filled rectangle (a screenshot pixel probe, Pillow);
 - no TradingView logo, the credit in Help; the layer order both ways.
 
-The whole suite (283 tests) takes about 5 minutes.
+`test_round5_speed.py` (v0.9.0) covers the speed work without losing a bar:
+- the disk cache is bit-identical to a fresh load, and is refused for a changed source, other code, a damaged file
+  or one that fails the load checks (planted controls);
+- binary bars decode to the JSON answer in Python and in core.js;
+- keep-alive, with unread request bodies never leaking into the next request;
+- the page's tail updates equal a full rebuild in three chart styles (planted controls), and cost a fraction of it.
+
+Speed: `python tests/bench_round5.py [server] [node] [page]` prints the timings in `CHANGELOG.md` 0.9.0.
+
+The whole suite (296 tests) takes about 5 minutes.
 
 ## Documentation
 

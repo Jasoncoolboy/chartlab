@@ -58,23 +58,37 @@
     }
     return o;
   }
+  // Rolling sums are recomputed exactly every RESYNC bars (and at the first full window), so float rounding cannot
+  // drift over 100,000 bars; the recompute points depend on the bar's index only, so bar i still reads bars 0..i.
+  var RESYNC = 256;
+  /** Weighted moving average, O(n): numerator(i) = numerator(i-1) + n * a[i] - sum(a[i-n .. i-1]). */
   function wma(a, n) {
-    var o = new Array(a.length), d = n * (n + 1) / 2;
+    var o = new Array(a.length), d = n * (n + 1) / 2, num = 0, sum = 0, j;
     for (var i = 0; i < a.length; i++) {
       if (i < n - 1) { o[i] = null; continue; }
-      var s = 0;
-      for (var j = 0; j < n; j++) s += a[i - j] * (n - j);
-      o[i] = s / d;
+      if (i === n - 1 || (i - n + 1) % RESYNC === 0) {
+        num = 0; sum = 0;
+        for (j = 0; j < n; j++) { num += a[i - j] * (n - j); sum += a[i - j]; }
+      } else { num += n * a[i] - sum; sum += a[i] - a[i - n]; }
+      o[i] = num / d;
     }
     return o;
   }
+  /** Population standard deviation over n bars around `mean` (the SMA), O(n): sums of (x - ref) and (x - ref)^2 with
+   *  ref = a value of the window (no cancellation at price levels), sum((x - m)^2) = s2 - 2 (m - ref) s1 + n (m - ref)^2. */
   function stdev(a, n, mean) {
-    var o = new Array(a.length);
+    var o = new Array(a.length), s1 = 0, s2 = 0, ref = 0, j, x;
     for (var i = 0; i < a.length; i++) {
       if (mean[i] === null) { o[i] = null; continue; }
-      var s = 0;
-      for (var j = i - n + 1; j <= i; j++) s += (a[j] - mean[i]) * (a[j] - mean[i]);
-      o[i] = Math.sqrt(s / n);
+      if (i === n - 1 || (i - n + 1) % RESYNC === 0 || o[i - 1] === null) {
+        ref = a[i]; s1 = 0; s2 = 0;
+        for (j = i - n + 1; j <= i; j++) { x = a[j] - ref; s1 += x; s2 += x * x; }
+      } else {
+        x = a[i] - ref; s1 += x; s2 += x * x;
+        x = a[i - n] - ref; s1 -= x; s2 -= x * x;
+      }
+      var dm = mean[i] - ref, v = (s2 - 2 * dm * s1 + n * dm * dm) / n;
+      o[i] = Math.sqrt(v > 0 ? v : 0);
     }
     return o;
   }
@@ -86,14 +100,17 @@
     }
     return { mid: m, upper: up, lower: lo };
   }
+  /** RSI with Wilder's averages (ta.rsi), one pass: the same sums in the same order as rma() over the gains and
+   *  losses (seeded with their SMA over bars 1..n), so the values are bit for bit those of the two-array version. */
   function rsi(a, n) {
-    var up = new Array(a.length), dn = new Array(a.length);
-    up[0] = dn[0] = null;
-    for (var i = 1; i < a.length; i++) { var d = a[i] - a[i - 1]; up[i] = Math.max(d, 0); dn[i] = Math.max(-d, 0); }
-    var ru = rma(up, n), rd = rma(dn, n), o = new Array(a.length);
-    for (var k = 0; k < a.length; k++) {
-      if (ru[k] === null || rd[k] === null) { o[k] = null; continue; }
-      o[k] = rd[k] === 0 ? 100 : (ru[k] === 0 ? 0 : 100 - 100 / (1 + ru[k] / rd[k]));
+    var len = a.length, o = new Array(len), su = 0, sd = 0, pu = 0, pd = 0;
+    if (len) o[0] = null;
+    for (var i = 1; i < len; i++) {
+      var d = a[i] - a[i - 1], u = Math.max(d, 0), w = Math.max(-d, 0);
+      if (i < n) { su += u; sd += w; o[i] = null; continue; }
+      if (i === n) { su += u; sd += w; pu = su / n; pd = sd / n; }
+      else { pu = (pu * (n - 1) + u) / n; pd = (pd * (n - 1) + w) / n; }
+      o[i] = pd === 0 ? 100 : (pu === 0 ? 0 : 100 - 100 / (1 + pu / pd));
     }
     return o;
   }
@@ -116,24 +133,19 @@
     return o;
   }
   function atr(h, l, c, n) { return rma(trueRange(h, l, c), n); }
-  function highest(a, n) {
-    var o = new Array(a.length);
+  /** The highest (sign 1) or lowest (sign -1) of the last n values, O(n) with a monotonic queue of indices. Exact. */
+  function extreme(a, n, sign) {
+    var o = new Array(a.length), q = new Int32Array(a.length), head = 0, tail = 0;
     for (var i = 0; i < a.length; i++) {
-      if (i < n - 1) { o[i] = null; continue; }
-      var m = -Infinity; for (var j = i - n + 1; j <= i; j++) if (a[j] > m) m = a[j];
-      o[i] = m;
+      while (tail > head && sign * a[q[tail - 1]] <= sign * a[i]) tail--;
+      q[tail++] = i;
+      if (q[head] <= i - n) head++;
+      o[i] = i < n - 1 ? null : a[q[head]];
     }
     return o;
   }
-  function lowest(a, n) {
-    var o = new Array(a.length);
-    for (var i = 0; i < a.length; i++) {
-      if (i < n - 1) { o[i] = null; continue; }
-      var m = Infinity; for (var j = i - n + 1; j <= i; j++) if (a[j] < m) m = a[j];
-      o[i] = m;
-    }
-    return o;
-  }
+  function highest(a, n) { return extreme(a, n, 1); }
+  function lowest(a, n) { return extreme(a, n, -1); }
   function donchian(h, l, n) {
     var up = highest(h, n), lo = lowest(l, n);
     return { upper: up, lower: lo, mid: up.map(function (v, i) { return v === null ? null : (v + lo[i]) / 2; }) };
@@ -225,6 +237,28 @@
     var lo = 0, hi = a.length - 1, r = -1;
     while (lo <= hi) { var mid = (lo + hi) >> 1; if (a[mid] <= t) { r = mid; lo = mid + 1; } else hi = mid - 1; }
     return r;
+  }
+  /** A binary bars answer (``&fmt=bin``, ``feeds.pack_binary``) -> the same object the JSON answer gives: a uint32
+   *  little-endian header length, the JSON header, then float64 little-endian arrays named in ``header.arrays``
+   *  ("t", ..., "bins.H1"). Plain arrays come back (the page pushes to and concatenates them). */
+  function decodeBin(buf) {
+    var dv = new DataView(buf), hl = dv.getUint32(0, true), bytes = new Uint8Array(buf, 4, hl), txt = "";
+    if (typeof TextDecoder !== "undefined") txt = new TextDecoder("utf-8").decode(bytes);
+    else for (var q = 0; q < bytes.length; q++) txt += String.fromCharCode(bytes[q]);
+    var head = JSON.parse(txt), off = 4 + hl, list = head.arrays || [];
+    delete head.arrays;
+    for (var k = 0; k < list.length; k++) {
+      var name = list[k][0], n = list[k][1];
+      if (off + 8 * n > buf.byteLength) throw new Error("binary bars: " + name + " runs past the end");
+      var f = new Float64Array(buf, off, n), arr = new Array(n);
+      for (var i = 0; i < n; i++) arr[i] = f[i];
+      off += 8 * n;
+      var dot = name.indexOf(".");
+      if (dot < 0) head[name] = arr;
+      else { var g = name.slice(0, dot); (head[g] = head[g] || {})[name.slice(dot + 1)] = arr; }
+    }
+    if (off !== buf.byteLength) throw new Error("binary bars: " + (buf.byteLength - off) + " bytes left over");
+    return head;
   }
   /** The magnet (round 5, B2): the bar of `b` ({t, o, h, l, c}, sorted by open time t) that CONTAINS time t (it opened
    *  at or before t and lasts `step` seconds), and of its open / high / low / close the one nearest the pointer's pixel y
@@ -476,9 +510,9 @@
   };
 
   var api = { TZ: TZ, TZ_LABEL: TZ_LABEL, fmtTime: fmtTime, parseTime: parseTime, sma: sma, ema: ema, rma: rma,
-    wma: wma, bb: bb, rsi: rsi, macd: macd, atr: atr, trueRange: trueRange, highest: highest, lowest: lowest,
+    wma: wma, stdev: stdev, bb: bb, rsi: rsi, macd: macd, atr: atr, trueRange: trueRange, highest: highest, lowest: lowest,
     donchian: donchian, stoch: stoch, heikinAshi: heikinAshi, INDICATORS: INDICATORS, Folder: Folder,
-    lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
+    lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, decodeBin: decodeBin, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
     serverOffset: serverOffset, periodEnd: periodEnd, SESSIONS: SESSIONS, sessionWindows: sessionWindows,
     sessionBoxes: sessionBoxes, periodLevels: periodLevels, Practice: Practice };
   root.CLCore = api;

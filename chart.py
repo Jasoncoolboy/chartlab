@@ -12,6 +12,7 @@ Copy ``chart.py`` plus ``assets/`` into any project to use it there.
 from __future__ import annotations
 
 import argparse
+import array
 import base64
 import csv
 import html as _html
@@ -385,16 +386,21 @@ def infer_precision(*series, floor: int = MIN_PRECISION, cap: int = MAX_PRECISIO
     null/NaN entries are skipped. ``infer_precision([1.14585, 1.1459])`` is 5.
     """
     need = floor
+    # Each DISTINCT value once (prices repeat: 1.2 M prices of 300,000 bars hold far fewer values; round 5, ~10x
+    # faster). The answer is the largest any value needs, so the order and repeats do not matter. Integers and
+    # booleans never need more than the floor, so a set merging True with 1 changes nothing.
+    distinct = set()
     for values in series:
-        for v in values:
-            if not _finite(v):
-                continue
-            v = float(v)
-            tol = 1e-9 * max(1.0, abs(v))
-            while need < cap and abs(round(v, need) - v) > tol:
-                need += 1
-            if need >= cap:
-                return cap
+        distinct.update(values)
+    for v in distinct:
+        if not _finite(v):
+            continue
+        v = float(v)
+        tol = 1e-9 * max(1.0, abs(v))
+        while need < cap and abs(round(v, need) - v) > tol:
+            need += 1
+        if need >= cap:
+            return cap
     return need
 
 
@@ -417,24 +423,32 @@ def _check_precision(value) -> int:
 
 
 def _b64_ints(values, signed: bool) -> str:
-    fmt = "<%d%s" % (len(values), "i" if signed else "I")
-    return base64.b64encode(struct.pack(fmt, *values)).decode("ascii")
+    """Little-endian 32-bit ints, base64. ``array`` packs in C (round 5: 300,000 bars ~4x faster than
+    ``struct.pack(*values)``, the same bytes)."""
+    code = "i" if signed else "I"
+    if array.array(code).itemsize != 4:                      # a platform whose C int is not 32 bits
+        return base64.b64encode(struct.pack("<%d%s" % (len(values), code), *values)).decode("ascii")
+    a = array.array(code, values)
+    if sys.byteorder != "little":
+        a.byteswap()
+    return base64.b64encode(a.tobytes()).decode("ascii")
 
 
 def _scaled_ints(values, key: str, scale: int) -> list:
-    out = []
-    for v in values:
-        if v is None or (isinstance(v, float) and not math.isfinite(v)):
-            raise ValueError(
-                f"compact encoding needs finite {key} values; found "
-                f"{'null' if v is None else 'NaN/Inf'}")
-        n = int(round(float(v) * scale))
-        if abs(n) > _INT32_MAX:
-            raise ValueError(
-                f"compact encoding stores prices as int32 at {scale:g}x; {key} "
-                f"value {v} does not fit. Render without compact=True, or pass "
-                "a lower precision if the extra decimals are noise")
-        out.append(n)
+    """Prices as ints at ``scale`` (``round``, as before); null / NaN / Inf and int32 overflow are refused."""
+    try:
+        out = [round(float(v) * scale) for v in values]
+    except (TypeError, ValueError, OverflowError):            # None -> TypeError; NaN -> ValueError; Inf -> Overflow
+        bad = next(v for v in values if v is None or not math.isfinite(float(v)))
+        raise ValueError(
+            f"compact encoding needs finite {key} values; found "
+            f"{'null' if bad is None else 'NaN/Inf'}") from None
+    if out and (max(out) > _INT32_MAX or min(out) < -_INT32_MAX):
+        bad = next(v for v, n in zip(values, out) if abs(n) > _INT32_MAX)
+        raise ValueError(
+            f"compact encoding stores prices as int32 at {scale:g}x; {key} "
+            f"value {bad} does not fit. Render without compact=True, or pass "
+            "a lower precision if the extra decimals are noise")
     return out
 
 
@@ -595,13 +609,12 @@ def validate(s: dict) -> list:
         if b.get("volume") and len(b["volume"]) != n:
             problems.append(f"{tf}.volume length != time")
         tt = b.get("time", [])
-        for i in range(len(tt) - 1):
-            if tt[i] > tt[i + 1]:
-                problems.append(f"{tf}.time is not ascending")
-                break
-            if tt[i] == tt[i + 1]:
-                problems.append(f"{tf}.time has duplicate timestamps")
-                break
+        # the first pair out of strict order decides the message (as the per-index loop did), found in C
+        k = next((i for i, (a, c) in enumerate(zip(tt, tt[1:] if isinstance(tt, list) else list(tt)[1:]))
+                  if not a < c), None)
+        if k is not None:
+            problems.append(f"{tf}.time is not ascending" if tt[k] > tt[k + 1]
+                            else f"{tf}.time has duplicate timestamps")
     dft = s.get("defaultTimeframe")
     if dft and dft not in tfs:
         problems.append(f"defaultTimeframe {dft!r} not present")
