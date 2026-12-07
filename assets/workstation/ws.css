@@ -65,6 +65,26 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 .wl .p{font-variant-numeric:tabular-nums}
 .wl .c{width:58px;text-align:right;font-variant-numeric:tabular-nums}
 .wl .c.up{color:var(--up)}.wl .c.dn{color:var(--down)}
+/* watchlist (round 5 Phase 4, watch.js) */
+.wlhead{display:flex;gap:4px;align-items:center;padding:6px 8px;position:sticky;top:0;background:var(--panel);z-index:2}
+.wlhead select{flex:1;min-width:0}.wlhead button{padding:2px 8px}
+.wlcols{display:flex;gap:6px;padding:2px 8px 4px 24px;font-size:10px;color:var(--muted);position:sticky;top:34px;background:var(--panel);z-index:2;border-bottom:1px solid var(--border)}
+.wlcols .s{flex:1}.wlcols .p{min-width:60px;text-align:right}.wlcols .c{width:58px;text-align:right}.wlcols .sp,.wl .sp{width:32px;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+.wl .p{min-width:60px;text-align:right}
+.wl .dot{width:12px;font-size:10px;text-align:center}
+.wl.st-live .dot{color:var(--up)}.wl.st-off .dot{color:var(--muted)}.wl.st-missing .dot,.wl.st-gone .dot{color:var(--warn)}
+.wl.st-missing .s,.wl.st-missing .p{opacity:.6}
+.wl .x,.wsec .x{visibility:hidden;color:var(--muted);padding:0 2px;cursor:pointer}
+.wl:hover .x,.wsec:hover .x{visibility:visible}.wl .x:hover,.wsec .x:hover{color:var(--down)}
+.wl.sel{outline:1px solid var(--acc);outline-offset:-1px}
+.wsec{display:flex;align-items:center;gap:6px;padding:6px 8px 3px;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);cursor:pointer;border-bottom:1px solid rgba(42,46,57,.5)}
+.wsec .tw{width:12px}.wsec .x{margin-left:auto}.wsec.sel{outline:1px solid var(--acc);outline-offset:-1px}
+.wl.dragging,.wsec.dragging{opacity:.4}
+.wl.dropA,.wsec.dropA{box-shadow:inset 0 2px 0 var(--acc)}.wl.dropB,.wsec.dropB{box-shadow:inset 0 -2px 0 var(--acc)}
+#pop .wladd input{width:300px;margin:4px}
+#pop .wlhits{max-height:50vh;overflow:auto;width:308px}
+#pop .wlhits .hd{padding:6px 8px 2px;font-size:10px;color:var(--muted);text-transform:uppercase}
+#pop .wlhits .hit.inl b{color:var(--muted)}
 .su{padding:5px 8px;border-bottom:1px solid rgba(42,46,57,.5);cursor:pointer;font-size:11px}
 .su:hover{background:var(--panel2)}
 .su.cur{background:rgba(41,98,255,.18)}

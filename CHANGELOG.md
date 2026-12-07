@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-07
+
+Round 5, Phase 4: the watchlist and the live set (plan §4.1). Owner, 2026-12-07: "a watchlist ... from FTMO's
+symbols", "live data only for the watchlist"; Q2: the live set is the watchlist + the open charts + the symbols with
+active alerts, so an alert never goes deaf. Needs priceData's catalogue and `LiveSync.set_symbols` (priceData PR #3);
+with an older priceData the live layer keeps syncing every symbol, as before. Data integrity:
+`tests/test_round5_watch.py`, with an end-to-end run through priceData's real `LiveSync`.
+
+| measured on this PC, 2026-12-07 (`python tests/bench_round5.py watch`) | time |
+|---|---|
+| the live layer's sync step (priceData's fake terminal), 33 symbols as before / the 13 of the default list / 2 | 142 / 56 / 9.5 ms |
+| `set_symbols`: add a symbol while running (open, probe 1,440 minutes) and remove it | 13.7 ms |
+| the watchlist store: a read (cached; the keeper reads it every 2 s) / a save (check + atomic write) | 0.03 / 1.9 ms |
+| the catalogue view at FTMO's size (1,200 symbols) | 3.2 ms |
+| the keeper's check when nothing changes (every 2 s) | 0.04 ms |
+| `quotes()` for the 13 of the default list / for all 33 (the old watchlist), warm | 0.6 / 2.0 ms |
+
+### Added
+
+- **Your watchlists** (`watchlists.py`, `workspace/watchlists.json`, `GET|PUT /api/watchlists`): several named lists,
+  sections, your order; saved like the drawings (kept in the browser until the server confirms, a stale write is
+  refused with 409, retried by itself, re-sent after a reload). The first list is the owner's 13 core symbols in
+  sections (Majors, Crosses, Metals, Indices, Crypto); the 20 G8 crosses are a search away.
+- **The Watchlist panel** (`assets/workstation/watch.js`):
+  - **+** searches every symbol FTMO offers, grouped by FTMO's folders, with recent picks first;
+  - remove a row with its ✕, the Delete key or a right-click; drag to reorder; sections (collapse, rename, remove);
+  - ↑ / ↓ walk the list and switch the active chart (only while the list has the focus, so the chart keeps its keys);
+  - columns: last, change, change %, and the live spread in live mode (display only; costs come from priceData);
+  - state: ● live, ○ not live, ⚠ not in priceData (a card says so: no chart and no preview from another source),
+    ⊘ FTMO no longer lists it.
+- **The catalogue** (`GET /api/catalog`): priceData's `data/live/catalog.json` (written by the live layer at each
+  attach from the terminal's own symbol list) joined with what priceData holds (`US30.cash` = `US30`). Before the
+  live layer has ever attached, priceData's own symbols with a guessed group.
+- **The live set** (`watchlists.LiveSetKeeper`): every 2 s, or at once when a chart opens on a symbol outside it or
+  the list is saved, priceData's live layer is told the active list + the charts asking `/api/live` (kept 2 minutes
+  after the last ask) + the active alerts. A symbol added is caught up from its last bar with no hole (priceData's
+  settle and repair). `serve --live` starts with that set (`watchlists.initial_set`). `/api/info` shows it.
+- **Categories in the top symbol search**: each hit shows its FTMO group, and typing a group finds its symbols.
+- `/api/quotes` adds `bid`, `ask` and `sp` (spread in pips) in live mode and leaves out a symbol priceData lacks.
+
+### Tests
+
+- `tests/test_round5_watch.py` (18):
+  - the store: the default list, revisions and 409, refusals with the reason, a broken file kept;
+  - the catalogue; the keeper (union, linger, held only, an empty wish, an older priceData, a refusal);
+  - END TO END through priceData's real `LiveSync` on its fake terminal: a chart on a symbol outside the set brings it
+    in, every minute from the clean end equal to the terminal's, and it leaves after the linger; planted control:
+    without the chart's ask the symbol is never read;
+  - the HTTP API; the page in headless Edge (add from the catalogue, ✕ / Delete, drag, ↑ / ↓, lists, sections, the
+    not-in-priceData card, prices equal to `/api/quotes`, a failed save retried and re-sent after a reload, the leave
+    prompt; control: the server lacks the change while the save fails).
+- `tests/cdp.py` accepts a page's dialogs (a person clicking OK / Leave) and records them in `dialogs`.
+- Full suite: 343 pass.
+
 ## [0.10.0] - 2026-12-07
 
 Round 5, Phase 3: the desk (plan §4.2, §4.5, §4.7). Owner, 2026-12-07: "3M 6M 1Y 2Y 3Y ... custom timeframes", "add

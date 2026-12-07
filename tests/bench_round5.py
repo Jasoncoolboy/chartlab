@@ -1,6 +1,6 @@
 """Round 5 speed benchmark (docs/ROUND5_PLAN.md §3.2, §10): the same measurements before and after Phase 2.
 
-    python tests/bench_round5.py [server] [node] [page] [timeframes] [--json out.json]
+    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [--json out.json]
 
 server: priceData feed and HTTP; node: core.js indicators on 100,000 bars; page: the chart's live and replay updates in
 headless Edge. Real priceData bars, a temp workspace, a free port (never the owner's). Not a unit test: numbers vary by
@@ -150,6 +150,72 @@ def bench_timeframes():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def bench_watch():
+    """Round 5 Phase 4: the watchlist and the live set. The live layer's sync step with 33 / 13 / 2 symbols (priceData's
+    own fake terminal: the ratio is the point, a real terminal's calls cost differently), adding and removing a symbol
+    while it runs, the watchlist store, the catalogue at FTMO's size and the quotes of a list."""
+    print("watchlist and live set (Phase 4)")
+    import importlib.util
+    import pandas as pd
+    from chartlab import watchlists as WLM
+    real = Path(r"C:\personalCode\tradingProjects\priceData")
+    spec = importlib.util.spec_from_file_location("pricedata_test_live", real / "tests" / "test_live.py")
+    T = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(T)
+    L = T.L
+    L.SETTLE_S = 0
+    every = list(L.SYMBOLS)
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_wl_"))
+    try:
+        truth = {s: T.truth_series(s, start="2026-11-28") for s in every}
+        root = T.make_root(tmp, truth)
+        core = [r["symbol"] for r in WLM.default_doc(every)["lists"][0]["rows"] if "symbol" in r]
+        for name, syms in (("33 (all, as before)", every), ("13 (the default list)", core), ("2", core[:2])):
+            fake = T.FakeMT5({**truth, **{L.broker_symbol(s): truth[s] for s in every}}, T.T0 + pd.Timedelta(seconds=90))
+            clock = T.Clock()
+            term = L.Terminal(mt5=fake, processes=lambda: [(1, L.TERMINAL)], kill=lambda pid: None)
+            sync = L.LiveSync(root, syms, terminal=term, monotonic=clock)
+            for _ in range(3):                                     # attach, probe, settle
+                fake.now += pd.Timedelta(seconds=1); clock.t += 1; sync.step()
+
+            def one():
+                fake.now += pd.Timedelta(seconds=1); clock.t += 1; sync.step()
+            put(f"live sync step, {name} symbols", med(one, 30))
+            if name.startswith("13"):
+                def add():
+                    sync.set_symbols(core + ["EURJPY"])
+                    sync.set_symbols(core)
+                put("set_symbols: add one (open, probe 1,440 min) + remove it", med(add, 5))
+            sync.stop()
+            for f in (root / "data" / "live").glob("*/*_M1.parquet"):
+                f.unlink()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_wl2_"))
+    try:
+        st = WLM.WatchlistStore(tmp, lambda: every)
+        doc = WLM.default_doc(every)
+        rev = st.put(doc, None)[1]
+        put("watchlist store get (cached) / the keeper's read", med(lambda: st.get(), 200))
+        put("watchlist store put (validate + atomic write)", med(lambda: st.put(doc, None), 20))
+        cat = {"written": "x", "terminal": {}, "count": 1200,
+               "symbols": [{"name": f"S{i:04d}", "description": "a stock CFD", "folder": "Stocks\\US", "group": "Stocks",
+                            "digits": 2, "pricedata": None} for i in range(1167)]
+               + [{"name": s, "description": s, "folder": "Forex", "group": "Forex", "digits": 5, "pricedata": s}
+                  for s in every]}
+        held = [{"symbol": s, "digits": 5} for s in every]
+        put("catalog_view, 1,200 FTMO symbols", med(lambda: WLM.catalog_view(cat, held, core), 20))
+        k = WLM.LiveSetKeeper(type("Sync", (), {"symbols": core, "set_symbols": lambda self, x: None})(),
+                              lambda: WLM.symbols_of(st.get()[0]), lambda: every)
+        put("keeper.apply, nothing to change (every 2 s)", med(k.apply, 200))
+        fd = feeds.PriceDataFeed()
+        fd.quotes(every)
+        put("quotes(), the 13 of the default list, warm", med(lambda: fd.quotes(core), 20))
+        put("quotes(), all 33 (the old watchlist), warm", med(lambda: fd.quotes(every), 20))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 NODE_BENCH = r"""
 const C = require(process.argv[1]);
 let s = 7, p = 1.1; const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
@@ -245,6 +311,7 @@ if __name__ == "__main__":
         out = Path(sys.argv[sys.argv.index("--json") + 1])
         which = [a for a in which if a != str(out) and a != sys.argv[sys.argv.index("--json") + 1]]
     for w in which:
-        {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes}[w]()
+        {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes,
+         "watch": bench_watch}[w]()
     if out:
         out.write_text(json.dumps(OUT, indent=1), encoding="utf-8")

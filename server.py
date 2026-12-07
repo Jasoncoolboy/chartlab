@@ -40,6 +40,10 @@ API (every time is UTC epoch seconds)::
     POST /api/terminal/open                          live mode: start the FTMO terminal on the owner's click (nothing
                                                      when it runs; ``terminal.py``); /api/live's status has
                                                      ``terminal_open``
+    GET  /api/watchlists            PUT same         the owner's watchlists ({doc, rev}); a PUT with a stale `base`
+                                                     revision gets 409 + theirs (``watchlists.py``)
+    GET  /api/catalog                                every symbol FTMO offers (the live layer's catalogue) + what
+                                                     priceData holds + what is live
 
 LIVE (``python run.py serve --live``, owner 2026-12-04): the server runs priceData's ``LiveSync`` (the one reader of
 the running FTMO terminal, ``price_data/live.py``), the feed splices its live layer onto every frame, the alert engine
@@ -63,7 +67,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, alerts, chart, feeds, pricedata, setups, sources, terminal
+from . import __version__, alerts, chart, feeds, pricedata, setups, sources, terminal, watchlists
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -230,8 +234,34 @@ def export_page(feed: feeds.PriceDataFeed, ws: Workspace, req: dict) -> dict:
             "skipped": [t for t in tfs if t not in native]}
 
 
+class CatalogReader:
+    """priceData's ``read_catalog`` (``data/live/catalog.json``), parsed again only when the file changes."""
+
+    def __init__(self, root):
+        self.path = Path(root) / "data" / "live" / "catalog.json"
+        self.root = root
+        self._key, self._doc = None, None
+
+    def read(self):
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if key != self._key:
+            try:
+                self._doc = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return self._doc                       # mid-write (priceData replaces it atomically): the last one
+            self._key = key
+        return self._doc
+
+
 def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
-                 engine: alerts.AlertEngine, hooks=None):
+                 engine: alerts.AlertEngine, hooks=None, watch: "watchlists.WatchlistStore" = None,
+                 liveset: "watchlists.LiveSetKeeper" = None):
+    catalog = CatalogReader(feed.root)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"ChartLab/{__version__}"
         # HTTP/1.1 keep-alive (round 5): the page's polls and bar pages reuse a connection instead of opening one each
@@ -342,12 +372,21 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if path == "/api/info":
                     return self._json({"version": __version__, "feed": feed.name, "root": str(feed.root),
                                        "workspace": str(ws.path), "groups": feeds.GROUPS,
-                                       "live": feed.live is not None})
+                                       "live": feed.live is not None,
+                                       "liveset": liveset.status() if liveset is not None else None})
                 if path == "/api/live":
+                    if liveset is not None:
+                        liveset.touch(_str(q, "symbol", required=True))
                     return self._json(feed.live_bars(_str(q, "symbol", required=True), _str(q, "tf", required=True),
                                                      after=_int(q, "after"), limit=_int(q, "limit", 500)))
                 if path == "/api/symbols":
                     return self._json({"symbols": feed.symbols()})
+                if path == "/api/watchlists":
+                    doc, rev = watch.get()
+                    return self._json({"doc": doc, "rev": rev})
+                if path == "/api/catalog":
+                    live_set = getattr(feed.live, "symbols", None) if feed.live is not None else None
+                    return self._json(watchlists.catalog_view(catalog.read(), feed.symbols(), live_set))
                 if path == "/api/quotes":
                     syms = [x for x in (_str(q, "symbols") or "").split(",") if x] or None
                     return self._json({"quotes": feed.quotes(syms), "live": feed.live is not None})
@@ -434,6 +473,20 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                                            "drawings": theirs}, 409)
                     store.sync_drawings(sym, drawings)
                     return self._json({"ok": True, "symbol": sym, "count": len(drawings), "rev": rev})
+                if path == "/api/watchlists":
+                    if not isinstance(body, dict) or not isinstance(body.get("doc"), dict):
+                        raise HttpError(400, "send {doc, base}")
+                    base = body.get("base")
+                    try:
+                        ok, rev, doc = watch.put(body["doc"], None if base is None else str(base))
+                    except watchlists.WatchlistError as exc:
+                        raise HttpError(400, str(exc)) from None
+                    if not ok:
+                        return self._json({"error": "the watchlists changed elsewhere since this page loaded them",
+                                           "conflict": True, "rev": rev, "doc": doc}, 409)
+                    if liveset is not None:
+                        liveset._wake.set()                     # the live set follows the list at once
+                    return self._json({"ok": True, "rev": rev, "doc": doc})
                 if path == "/api/alerts/config":
                     return self._json(store.set_config(body))
                 if path.startswith("/api/alerts/"):
@@ -526,11 +579,13 @@ class ChartLabServer(ThreadingHTTPServer):
 
 
 def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=None,
-                alert_engine: bool = True, alert_interval: float | None = None, live=None) -> ThreadingHTTPServer:
+                alert_engine: bool = True, alert_interval: float | None = None, live=None,
+                keep_live_set: bool = True) -> ThreadingHTTPServer:
     """The server, bound to 127.0.0.1 (``port=0`` picks a free port: ``server.server_address[1]``).
 
     ``alert_engine=False`` keeps the alert thread off (tests drive ``srv.alert_engine.check()`` themselves).
-    ``live``: a priceData ``LiveSync`` (already started) for live mode."""
+    ``live``: a priceData ``LiveSync`` (already started) for live mode. ``keep_live_set=False`` keeps the live-set
+    thread off (tests call ``srv.liveset.apply()``)."""
     ws = Workspace(Path(workspace) if workspace else DEFAULT_WORKSPACE)
     # converted frames are kept in the workspace (git-ignored), checked against their source files on every use
     feed = feed or feeds.PriceDataFeed(root, live=live, cache_dir=ws.path / "cache" / "frames")
@@ -538,12 +593,24 @@ def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=Non
     engine = alerts.AlertEngine(feed, store, interval=alert_interval)
     port_ref = [port]
     hooks = {"open_terminal": lambda: terminal.open_terminal(root)}      # tests replace it (never a real start)
-    srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks))
+    held = lambda: [s["symbol"] for s in feed.symbols()]                 # noqa: E731
+    watch = watchlists.WatchlistStore(ws.path, held)
+    liveset = None
+    if live is not None:                      # Q2: watchlist + open charts + active alerts (watchlists.py)
+        def wanted():
+            with store.lock:
+                alerted = [a.get("symbol") for a in store.alerts if a.get("status") == "active"]
+            return watchlists.symbols_of(watch.get()[0]) + alerted
+        liveset = watchlists.LiveSetKeeper(live, wanted, held)
+    srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks, watch, liveset))
     port_ref[0] = srv.server_address[1]
     srv.daemon_threads = True
     srv.feed, srv.workspace, srv.alert_store, srv.alert_engine, srv.hooks = feed, ws, store, engine, hooks
+    srv.watchlists, srv.liveset = watch, liveset
     if alert_engine:
         engine.start()
+    if liveset is not None and keep_live_set:
+        liveset.start()
     return srv
 
 
@@ -552,7 +619,9 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
     sync = None
     if live:                                  # priceData's one reader of the running FTMO terminal (never starts one)
         mod = pricedata.live_module(root)
-        sync = mod.LiveSync(root or pricedata.DEFAULT_ROOT).start()
+        first = watchlists.initial_set(Path(workspace) if workspace else DEFAULT_WORKSPACE,
+                                       list(pricedata.symbols(root)))       # Q2: only what the owner looks at
+        sync = mod.LiveSync(root or pricedata.DEFAULT_ROOT, symbols=first).start()
     try:
         srv = make_server(port, root=root, workspace=workspace, live=sync)
     except Exception:
@@ -577,6 +646,8 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
     finally:
         if watch is not None:
             watch.stop()
+        if srv.liveset is not None:
+            srv.liveset.stop()
         srv.alert_engine.stop()
         srv.server_close()
         if sync is not None:

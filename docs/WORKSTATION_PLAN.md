@@ -244,7 +244,7 @@ Answers: the plan as a whole; favourites = a favourite TOOLS bar; one real close
 
 The review and the plan are in `docs/ROUND5_PLAN.md`. The owner approved it on 2026-12-07 with every default
 Q1-Q10 ("proceed with plan accordingly go"). **Phase 1 is done in v0.8.1**: B1-B4 and the layer order
-(CHANGELOG). **Phase 2 (speed) is done in v0.9.0**: measured before and after in `docs/ROUND5_PLAN.md` §10. **Phase 3 (the desk: any timeframe, favourites, the timeframe box, symbol search, date range, countdown, data window, Focus) is done in v0.10.0.** The plan covers:
+(CHANGELOG). **Phase 2 (speed) is done in v0.9.0**: measured before and after in `docs/ROUND5_PLAN.md` §10. **Phase 3 (the desk: any timeframe, favourites, the timeframe box, symbol search, date range, countdown, data window, Focus) is done in v0.10.0. Phase 4 (the watchlist from FTMO's symbols, live data only for the watchlist, open charts and alerted symbols) is done in v0.11.0.** The plan covers:
 - the four bugs;
 - the code review;
 - the watchlist from FTMO's symbols with downloads through priceData;

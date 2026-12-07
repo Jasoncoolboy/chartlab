@@ -92,7 +92,7 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.10.0)
+## Workstation: a local TradingView-style desk (v0.11.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
@@ -133,6 +133,7 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Favourite tools** (v0.8.0) | a floating bar (drag it by its grip) with only your favourite tools. It starts with the essentials: trend line, horizontal line, horizontal ray, vertical line, rectangle, fib retracement, long / short position, text and price range. The ☆ / ★ beside every tool in the tool menus adds or removes it. The ★ button in the tool strip shows or hides the bar; right-click it for the list or "Back to the essentials". Kept in `layout.json` (`favTools`). |
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
 | **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
+| **Watchlist** (v0.11.0) | your lists (`workspace/watchlists.json`), several of them, with sections; the first holds the 13 core symbols. **+** searches every symbol FTMO offers, grouped by FTMO's folders (the live layer's catalogue). ✕, Delete or right-click removes a row; drag to reorder; ↑ / ↓ walk the list and switch the chart. Last, change, change % and, in live mode, the spread in pips (display only). ● live, ○ not live, ⚠ not in priceData (no chart until priceData adds it: FTMO prices come from priceData only), ⊘ no longer listed by FTMO. **Live data only for what you look at**: the live layer syncs the active list + the open charts + the symbols with active alerts (it was every symbol); a symbol added is caught up with no missing minute. |
 | **Desk** (v0.10.0) | **timeframe box** (▾, or type a digit on a chart): `90`, `4h`, `2d`, `3w`, `3mn`, `1y`, MT5 names; recent custom ones kept; ☆ makes a timeframe a **favourite** on the top bar. **Symbol search** as you type (or type a letter on a chart). **Date range** in the status bar: 1D 5D 1M 3M 6M YTD 1Y 5Y All. **Countdown** to the bar's close under the last-price label of every live chart. **Data window** (side panel, Data): the bar and every indicator value under the crosshair. **Focus** (Shift+F or ⛶): only the charts; the top bar slides in from the top edge; Esc leaves; full screen only if Settings say so. |
 | **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
 
@@ -144,7 +145,7 @@ line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical li
 
 API (JSON, times in UTC epoch seconds; HTTP/1.1 keep-alive): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1][&fmt=bin]`,
 `/api/range`, `/api/bins` (replay; `heads`: each bin's part before the window), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
-`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
+`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist; live: `bid`, `ask`, `sp`), `GET|PUT /api/watchlists` (a stale `base` gets 409), `GET /api/catalog` (FTMO's symbols + what priceData holds + what is live), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
 /api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
 revision it was loaded at): a stale one gets 409 with the saved drawings. `&fmt=bin` on `/api/bars`, `/api/range` and `/api/bins` answers in binary (`feeds.pack_binary`: a uint32 header length, a JSON header naming the arrays, then little-endian float64 arrays; `core.js decodeBin` reads it): the same numbers, about 15 times faster for 100,000 bars. Converted frames are cached in `workspace/cache/frames/` (checked against their source files on every use; delete the folder at any time). The workspace
@@ -510,10 +511,15 @@ Y2 / Y3 / D2 / W2 bar for bar against the feed, favourites across a reload, symb
 countdown, the data window against the chart's arrays, a replayed quarter and year as whole bars (control: without
 the head), Focus.
 
-Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes]` prints the timings in `CHANGELOG.md`
-0.9.0 and 0.10.0.
+`test_round5_watch.py` (v0.11.0) checks the watchlist and the live set: the store (409, refusals), the catalogue, the
+keeper, an end-to-end run through priceData's real `LiveSync` (a chart on a new symbol brings it in with no missing
+minute; control: without the ask it is never read), the API and the page in headless Edge (add, remove, drag, keys,
+lists, a failed save retried and re-sent after a reload).
 
-The whole suite (325 tests) takes about 5 minutes.
+Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes] [watch]` prints the timings in `CHANGELOG.md`
+0.9.0, 0.10.0 and 0.11.0.
+
+The whole suite (343 tests) takes about 5 minutes.
 
 ## Documentation
 
