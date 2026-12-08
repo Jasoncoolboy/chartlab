@@ -1,6 +1,6 @@
 """Round 5 speed benchmark (docs/ROUND5_PLAN.md §3.2, §10): the same measurements before and after Phase 2.
 
-    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [--json out.json]
+    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [--json out.json]
 
 server: priceData feed and HTTP; node: core.js indicators on 100,000 bars; page: the chart's live and replay updates in
 headless Edge. Real priceData bars, a temp workspace, a free port (never the owner's). Not a unit test: numbers vary by
@@ -216,6 +216,54 @@ def bench_watch():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def bench_add():
+    """Round 5 Phase 5: adding a symbol through priceData. What runs while ChartLab is open: the page's look at the
+    requests (every 3 s while one is active, every 5 s while the terminal is closed), the popup's busy check (every
+    poll of the terminal watch), the symbol list's stamp check, the registry's membership check and the package
+    look-up (now under a lock); priceData's side: the registry refresh and the lock read the live layer makes while
+    paused. The catalogue view at FTMO's size with the name map and the requests (Phase 4: 3.2 ms without them)."""
+    print("adding a symbol (Phase 5)")
+    from chartlab import adding, watchlists as WLM
+    from test_round5_add import CATALOG
+    real = pricedata.DEFAULT_ROOT
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_add_"))
+    try:
+        shutil.copytree(real / "price_data", tmp / "price_data", ignore=shutil.ignore_patterns("__pycache__"))
+        (tmp / "data" / "live").mkdir(parents=True)
+        (tmp / "data" / "live" / "catalog.json").write_text(json.dumps(CATALOG), encoding="utf-8")
+        mod = pricedata.additions_module(tmp)
+        for name in ("EURSEK", "US100.cash"):
+            mod.request_add(tmp, name, catalog=CATALOG)
+        adds = adding.Additions(tmp, ttl=1.0)
+        put("Additions.summary, fresh (2 requests, the lock, the MT5 process list)", med(lambda: adds.summary(fresh=True), 50))
+        put("Additions.summary, cached (1 s)", med(lambda: adds.summary(), 200))
+        put("busy_text (the popup's check), cached summary", med(lambda: adds.busy_text(), 200))
+        jobs = pricedata.jobs_module(tmp)
+        with jobs.job_lock(tmp, "add_symbol", "adding EURSEK", wait_s=0):
+            put("jobs.current_job (the paused live layer's look, every few s)", med(lambda: jobs.current_job(tmp), 200))
+            put("busy_text during a job, fresh", med(lambda: adds.busy_text(adds.summary(fresh=True)), 50))
+        held = [{"symbol": s, "digits": 5} for s in pricedata.SYMBOLS]
+        cat = {"written": "x", "terminal": {}, "count": 1200,
+               "symbols": [{"name": f"S{i:04d}", "description": "a stock CFD", "folder": "Stocks\\US", "group": "Stocks",
+                            "digits": 2, "pricedata": None} for i in range(1167)]
+               + [{"name": pricedata.broker_names().get(s, s), "description": s, "folder": "Forex", "group": "Forex",
+                   "digits": 5, "pricedata": s} for s in pricedata.SYMBOLS]}
+        brokers, states = pricedata.broker_names(), adds.states()
+        put("catalog_view, 1,200 FTMO symbols, with the name map and the requests",
+            med(lambda: WLM.catalog_view(cat, held, None, brokers=brokers, adding=states), 20))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    reg = pricedata.registry_module()
+    put("registry.refresh, nothing changed (one stat)", med(reg.refresh, 500))
+    put("'EURSEK' in pricedata.SYMBOLS (the registry, refreshed)", med(lambda: "EURSEK" in pricedata.SYMBOLS, 500))
+    put("pricedata.package(), loaded (the fast path)", med(lambda: pricedata.package(), 2000))
+    fd = feeds.PriceDataFeed()
+    t0 = time.perf_counter()
+    fd.symbols()
+    put("feed.symbols(), first (geometry from COST_MODELS / the registry)", round((time.perf_counter() - t0) * 1000, 3))
+    put("feed.symbols(), again (the manifest's stamp unchanged)", med(fd.symbols, 200))
+
+
 NODE_BENCH = r"""
 const C = require(process.argv[1]);
 let s = 7, p = 1.1; const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
@@ -312,6 +360,6 @@ if __name__ == "__main__":
         which = [a for a in which if a != str(out) and a != sys.argv[sys.argv.index("--json") + 1]]
     for w in which:
         {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes,
-         "watch": bench_watch}[w]()
+         "watch": bench_watch, "add": bench_add}[w]()
     if out:
         out.write_text(json.dumps(OUT, indent=1), encoding="utf-8")

@@ -27,6 +27,11 @@ v0.8.0 (2026-12-04, round 4):
 - saves are kept in the browser until the server confirms them (badge, retry, leave warning, restore);
 - a favourite tools bar and Alt tool keys.
 Never run the launcher or `serve --live` on the owner's port 8765 or workspace in a test.
+Round 5 (2026-12-07 / 08, `docs/ROUND5_PLAN.md` §10): v0.8.1 to v0.12.0, one PR per phase. v0.12.0 "Add to priceData":
+ChartLab only ASKS (`adding.py`); priceData's own job (`scripts/add_symbol.py`, its registry `price_data/symbols.json`,
+one maintenance lock) does the work and PREPARES the costs, never adopts them; until a person adopts them ChartLab says
+"no FTMO cost model yet" (`pricedata.CostsPending`). Never run a REAL addition without the owner present (the FTMO
+terminal closed); tests use a scratch priceData root and a fake runner.
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

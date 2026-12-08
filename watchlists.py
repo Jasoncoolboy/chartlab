@@ -167,28 +167,46 @@ class WatchlistStore:
             return True, self._rev(raw), doc
 
 
-def catalog_view(catalog: Optional[dict], held: List[dict], live_set: Optional[Iterable[str]] = None) -> dict:
+def catalog_view(catalog: Optional[dict], held: List[dict], live_set: Optional[Iterable[str]] = None, *,
+                 brokers: Optional[dict] = None, adding: Optional[dict] = None) -> dict:
     """The page's symbol catalogue: one row per FTMO symbol (``catalog``: priceData's ``read_catalog``) plus every
     priceData symbol the catalogue lacks. Row: ``symbol`` (priceData's name when priceData holds it, else FTMO's),
     ``broker`` (FTMO's name), ``group`` / ``folder`` (FTMO's), ``desc``, ``digits``, ``held`` (priceData has its bars),
-    ``offered`` (the terminal lists it; None = no catalogue yet), ``live`` (in the live set)."""
+    ``offered`` (the terminal lists it; None = no catalogue yet), ``live`` (in the live set), ``adding`` (priceData's
+    latest request to add it: ``state``, ``label``, ``why``; round 5 Phase 5). ``brokers``: priceData name -> FTMO
+    name (priceData's registry), so a symbol added since the catalogue was written still maps to priceData's name."""
     live = set(live_set or ())
     have = {h["symbol"]: h for h in held}
+    to_pd = {str(b).upper(): s for s, b in (brokers or {}).items() if s in have}
+    reqs = {}
+    for s, r in (adding or {}).items():
+        reqs[str(s).upper()] = r
+        if r.get("broker"):
+            reqs.setdefault(str(r["broker"]).upper(), r)
     rows, seen = [], set()
+
+    def req_of(sym: str, broker) -> Optional[dict]:
+        r = reqs.get(sym) or (reqs.get(str(broker).upper()) if broker else None)
+        if not r:
+            return None
+        return {k: r.get(k) for k in ("symbol", "broker", "state", "label", "why", "updated_at", "requested_at",
+                                      "about_min", "result")}
     for r in (catalog or {}).get("symbols") or []:
-        pd_name = r.get("pricedata")
-        sym = pd_name if pd_name in have else str(r.get("name") or "").upper()
+        name = str(r.get("name") or "")
+        pd_name = r.get("pricedata") if r.get("pricedata") in have else to_pd.get(name.upper())
+        sym = pd_name if pd_name in have else name.upper()
         if not sym or sym in seen:
             continue
         seen.add(sym)
         rows.append({"symbol": sym, "broker": r.get("name"), "group": r.get("group") or "Other",
                      "folder": r.get("folder") or "", "desc": r.get("description") or "",
-                     "digits": r.get("digits"), "held": sym in have, "offered": True, "live": sym in live})
+                     "digits": r.get("digits"), "held": sym in have, "offered": True, "live": sym in live,
+                     "adding": req_of(sym, r.get("name"))})
     for sym, h in have.items():
         if sym not in seen:
             rows.append({"symbol": sym, "broker": None, "group": guess_group(sym), "folder": "", "desc": "",
                          "digits": h.get("digits"), "held": True, "offered": False if catalog else None,
-                         "live": sym in live})
+                         "live": sym in live, "adding": req_of(sym, None)})
     order = {g: i for i, g in enumerate(("Forex", "Metals", "Indices", "Energies", "Crypto"))}
     rows.sort(key=lambda r: (order.get(r["group"], 9), r["group"].lower(), not r["held"], r["symbol"]))
     return {"symbols": rows, "catalog": {k: (catalog or {}).get(k) for k in ("written", "terminal", "count")}

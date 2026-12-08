@@ -43,7 +43,13 @@ API (every time is UTC epoch seconds)::
     GET  /api/watchlists            PUT same         the owner's watchlists ({doc, rev}); a PUT with a stale `base`
                                                      revision gets 409 + theirs (``watchlists.py``)
     GET  /api/catalog                                every symbol FTMO offers (the live layer's catalogue) + what
-                                                     priceData holds + what is live
+                                                     priceData holds + what is live + what is being added
+    GET  /api/pricedata/additions                    priceData's add-symbol requests and their progress, the job
+                                                     holding priceData, and ``busy``: why the terminal must stay
+                                                     closed (``adding.py``)
+    POST /api/pricedata/add         {symbol}         ask priceData to add a symbol (its own job does the work; the
+                                                     reason when it cannot, e.g. an asset class without audit rules)
+    POST /api/pricedata/cancel      {symbol}         cancel a request that has not started (queued / waiting)
 
 LIVE (``python run.py serve --live``, owner 2026-12-04): the server runs priceData's ``LiveSync`` (the one reader of
 the running FTMO terminal, ``price_data/live.py``), the feed splices its live layer onto every frame, the alert engine
@@ -67,7 +73,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, alerts, chart, feeds, pricedata, setups, sources, terminal, watchlists
+from . import __version__, adding, alerts, chart, feeds, pricedata, setups, sources, terminal, watchlists
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -373,7 +379,11 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     return self._json({"version": __version__, "feed": feed.name, "root": str(feed.root),
                                        "workspace": str(ws.path), "groups": feeds.GROUPS,
                                        "live": feed.live is not None,
-                                       "liveset": liveset.status() if liveset is not None else None})
+                                       "liveset": liveset.status() if liveset is not None else None,
+                                       "additions": hooks["additions"].available})
+                if path == "/api/pricedata/additions":
+                    s = hooks["additions"].summary(fresh=True)
+                    return self._json({**s, "busy": hooks["additions"].busy_text(s)})
                 if path == "/api/live":
                     if liveset is not None:
                         liveset.touch(_str(q, "symbol", required=True))
@@ -386,7 +396,9 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     return self._json({"doc": doc, "rev": rev})
                 if path == "/api/catalog":
                     live_set = getattr(feed.live, "symbols", None) if feed.live is not None else None
-                    return self._json(watchlists.catalog_view(catalog.read(), feed.symbols(), live_set))
+                    return self._json(watchlists.catalog_view(catalog.read(), feed.symbols(), live_set,
+                                                              brokers=pricedata.broker_names(feed.root),
+                                                              adding=hooks["additions"].states()))
                 if path == "/api/quotes":
                     syms = [x for x in (_str(q, "symbols") or "").split(",") if x] or None
                     return self._json({"quotes": feed.quotes(syms), "live": feed.live is not None})
@@ -543,7 +555,22 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                         raise HttpError(400, "only in live mode (python run.py serve --live)")
                     if "application/json" not in (self.headers.get("Content-Type") or ""):
                         raise HttpError(415, "send JSON")
+                    busy = hooks["additions"].busy_text(hooks["additions"].summary(fresh=True))
+                    if busy:                         # a priceData job needs the terminal closed (round 5 §4.1)
+                        return self._json({"error": busy, "busy": True, "started": False}, 409)
                     return self._json(hooks["open_terminal"]())
+                if path in ("/api/pricedata/add", "/api/pricedata/cancel"):
+                    if "application/json" not in (self.headers.get("Content-Type") or ""):
+                        raise HttpError(415, "send JSON")
+                    sym = str((body or {}).get("symbol") or "").strip() if isinstance(body, dict) else ""
+                    if not sym:
+                        raise HttpError(400, "send {symbol}")
+                    adds = hooks["additions"]
+                    try:
+                        out = adds.request(sym, catalog.read()) if path.endswith("/add") else adds.cancel(sym)
+                    except adding.Unavailable as exc:
+                        raise HttpError(501, str(exc)) from None
+                    return self._json({**out, "busy": adds.busy_text(adds.summary(fresh=True))})
                 raise HttpError(404, "not found")
             except Exception as exc:                     # noqa: BLE001
                 return self._fail(exc)
@@ -592,7 +619,8 @@ def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=Non
     store = alerts.AlertStore(ws.path / "alerts")
     engine = alerts.AlertEngine(feed, store, interval=alert_interval)
     port_ref = [port]
-    hooks = {"open_terminal": lambda: terminal.open_terminal(root)}      # tests replace it (never a real start)
+    hooks = {"open_terminal": lambda: terminal.open_terminal(root),      # tests replace it (never a real start)
+             "additions": adding.Additions(feed.root)}                    # tests: a scratch data root, no runner
     held = lambda: [s["symbol"] for s in feed.symbols()]                 # noqa: E731
     watch = watchlists.WatchlistStore(ws.path, held)
     liveset = None
@@ -636,7 +664,9 @@ def serve(port: int = DEFAULT_PORT, *, root=None, workspace=None, open_browser: 
           f"workspace: {srv.workspace.path}; {active} active alert(s), {how}). Ctrl+C stops it.", flush=True)
     watch = None
     if sync is not None and popup:            # the popup when the FTMO terminal closes while ChartLab runs
-        watch = terminal.TerminalWatch(sync, opener=lambda: terminal.open_terminal(root)).start()
+        adds = srv.hooks["additions"]
+        watch = terminal.TerminalWatch(sync, opener=lambda: terminal.open_terminal(root),
+                                       busy=adds.busy_text if adds.available else None).start()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

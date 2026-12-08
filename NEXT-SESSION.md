@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-4 DONE (v0.8.1, v0.9.0, v0.10.0, v0.11.0), Phase 5 next
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-5 DONE (v0.8.1 to v0.12.0), Phase 6 next
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -44,7 +44,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   Tests: `tests/test_round5_speed.py` (data integrity, with planted controls). Benchmark: `python tests/bench_round5.py`.
   - Not built: the push stream. Keep-alive polling costs about 0.4 ms, and the live layer syncs once a second.
   - The disk cache is `workspace/cache/frames/`; it is safe to delete.
-- [x] Phase 3, desk (v0.10.0), branch `round5-phase3` (from `round5-phase2`), PR #9. Timings: `docs/ROUND5_PLAN.md` §10.
+- [x] Phase 3, desk (v0.10.0), branch `round5-phase3` (from `round5-phase2`), PR #9 (merged 2026-12-07). Timings: `docs/ROUND5_PLAN.md` §10.
   Tests: `tests/test_timeframes.py`, `tests/test_round5_desk.py`; bench: `python tests/bench_round5.py timeframes`.
   - [x] `timeframes.py`: any timeframe (M<n> H<n> D<n> W<n> MN<n> Y<n>) on fixed anchors; checked equal to the old
     M2..H12 builder (12 TFs, 0 differences) and D/W/MN/Y from their source vs from M1 on 4 symbols (0 differences).
@@ -55,7 +55,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     countdown on the price axis, data window, Focus (Shift+F, remembered per window).
   - [x] replay heads (`/api/bins` `heads`): a replayed MN3 / Y1 bar is the whole bar.
   - Limit: without `--live` MN3 / Y1 show complete bars only (no forming bar in priceData).
-- [x] Phase 4 (v0.11.0), watchlist + live set, branch `round5-phase4` (from `round5-phase3`), PR #10. Timings: ROUND5_PLAN §10.
+- [x] Phase 4 (v0.11.0), watchlist + live set, branch `round5-phase4` (from `round5-phase3`), PR #10 (merged 2026-12-07; PRs #7-#10 and priceData #3 all merged). Timings: ROUND5_PLAN §10.
   - [x] priceData P-1 catalogue (`data/live/catalog.json`, `read_catalog`) and P-5 `LiveSync.set_symbols`: priceData
     branch `live-catalog-symbols`, PR #3 (67 tests pass; planted control: no repair = the 11-minute hole stays).
     ChartLab works with an older priceData too (the live layer then syncs every symbol, as before).
@@ -69,7 +69,27 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     (`Ct.Line` -> `a()`, a stale bar index while painting after a timeframe switch with the mouse crosshair on the
     chart). One frame lost; the next paints. Repro: run `tests/test_round5_desk.py` ~6 times. Not fixed yet. Also seen
     once in one full run, not again: `test_round5_fixes.py::test_b1_...` waited 90 s for the page's first bars.
-- [ ] Phase 5 (v0.12.0), add a symbol (priceData). Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
+- [x] **Phase 5 (v0.12.0), add a symbol through priceData (2026-12-08).** Owner 2026-12-08: "start phase 5 and then
+  settle all the commits and github related". ChartLab `round5-phase5` (from main) = PR #11; priceData
+  `add-symbol-registry` (from master) = PR #4, merged first. Results and timings: ROUND5_PLAN §10 "Phase 5";
+  CHANGELOG 0.12.0; priceData `docs/ADD_SYMBOL.md`.
+  - [x] priceData P-2 registry `price_data/symbols.json` + `registry.py` (every hand-kept list derived from it, the
+    dump launcher too: `-ListOnly`); `jobs.py` one maintenance lock (`update_data.py` waits up to 90 min for an
+    addition; the live layer PAUSES during a job instead of flipping `terminal_open` on the job's own sessions);
+    `additions.py` + `scripts/add_symbol.py` (staging root, gates, promote, second session, roll-back, costs PREPARED,
+    never adopted); `CostsPendingError` until a person adopts them. Suite 138 pass in 4 min 54 s.
+  - [x] ChartLab: `adding.py` (one busy text for banner / popup / `/api/terminal/open` 409 / launcher `run.py busy`),
+    `/api/pricedata/additions|add|cancel`, the card's button with ⬇ progress, cancel, refusals, the chart once built,
+    "no FTMO cost model yet", `pricedata.SYMBOLS` = the registry. Fixed on the way: `pricedata.package()` handed a
+    server thread the half-loaded package (control: old look-up failed 8 of 8 rounds) and let a test's scratch copy
+    take the real package's name (now only `DEFAULT_ROOT`); the feed-down message asked to open the terminal during
+    a job; `make_root`'s default cut depended on the weekday of priceData's data end (now a Friday close).
+  - [x] A scheduled priceData refresh ran 15:00-~15:30 (engulfingCore `forward/daily_refresh.py`): nothing it imports
+    was edited before it ended; its record is priceData commit `64cfc39` in PR #4.
+  - [ ] ⛔ NOT RUN: a REAL addition. It needs the owner present with the FTMO terminal closed (ROUND5_PLAN §6). Then:
+    `python scriptsdd_symbol.py <FTMO name>` in priceData (or the card's button), watch `--status`, record its
+    timings in ROUND5_PLAN §10 and priceData `docs/ADD_SYMBOL.md`, review its `costs_prepared.md` and adopt by hand.
+- [ ] Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):
@@ -187,7 +207,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 260, about 4 min (Edge for the page tests)
+python -m unittest discover -s tests                       # 360, about 6 min (Edge for the page tests; 2026-12-08)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```

@@ -4,7 +4,11 @@
  * "+" searches every symbol FTMO offers (/api/catalog, grouped by FTMO's folders, recent picks first). A row is removed
  * with its ✕, the Delete key or a right-click; rows are dragged to reorder; ↑ / ↓ walk the list and switch the active
  * chart. Columns: last, change, change %, and the live spread in live mode. State: ● live, ○ not live, ⚠ not in
- * priceData (no chart: FTMO prices come from priceData only), ⊘ priceData holds it but FTMO no longer lists it.
+ * priceData (no chart: FTMO prices come from priceData only), ⬇ being added to priceData (with its step), ⊘ priceData
+ * holds it but FTMO no longer lists it.
+ * Adding (round 5 Phase 5): a ⚠ symbol's card has "Add to priceData". It asks priceData's own add job
+ * (POST /api/pricedata/add); its progress comes from /api/pricedata/additions, every 3 s while a request is active. A
+ * row kept under FTMO's name takes priceData's once priceData holds it (US100.CASH -> US100).
  * Saving: kept in this browser until the server confirms (as the drawings), a stale write is refused (409).
  * The server keeps priceData's live set = this list + open charts + active alerts (watchlists.py).
  */
@@ -77,18 +81,39 @@
         else if (b) dropBackup(Date.now());
         if (r[1]) setCatalog(r[1]);
         W.paint();
+        W.pollAdds();                                  // what priceData is adding (and whether it can)
       });
     };
     W.reload = function () {
       return X.api("/api/watchlists").then(function (j) { if (!W.timer && !W.saving) { W.doc = j.doc; W.rev = j.rev; W.paint(); W.quoteTick(true); } });
     };
     function setCatalog(j) {
-      W.cat = {}; W.catList = j.symbols || []; W.catInfo = j.catalog;
+      W.cat = {}; W.catList = j.symbols || []; W.catInfo = j.catalog; W.toPd = {};
       W.catList.forEach(function (r) {
         W.cat[r.symbol] = r;
+        if (r.held && r.broker && String(r.broker).toUpperCase() !== r.symbol) W.toPd[String(r.broker).toUpperCase()] = r.symbol;
         var s = X.SYMS[r.symbol];                    // categories and descriptions for the top symbol search too
         if (s) { s.group = r.group; if (r.desc && !s.desc) s.desc = r.desc; s.offered = r.offered; }
       });
+      fixRows();
+    }
+    /** A row kept under FTMO's name (put in a list before priceData held it) takes priceData's name once priceData
+     *  holds it (US100.CASH -> US100); a symbol then twice in one list keeps its first place. */
+    function fixRows() {
+      if (!W.doc) return false;
+      var hit = false;
+      W.doc.lists.forEach(function (l) {
+        var seen = {};
+        l.rows = l.rows.filter(function (r) {
+          if (!r.symbol) return true;
+          var pdn = W.toPd[r.symbol];
+          if (pdn && held(pdn)) { r.symbol = pdn; hit = true; }
+          if (seen[r.symbol]) { hit = true; return false; }
+          seen[r.symbol] = 1; return true;
+        });
+      });
+      if (hit) { if (W.sel != null && W.sel >= rows().length) W.sel = null; changed(); }
+      return hit;
     }
     W.refreshCatalog = function () { return X.api("/api/catalog").then(function (j) { setCatalog(j); W.paint(); }); };
 
@@ -154,11 +179,18 @@
 
     // ---------------------------------------------------------------- painting
     function state(sym) {
-      var c = W.cat[sym], q = W.quotes[sym];
-      if (!held(sym)) return { k: "missing", dot: "⚠", t: sym + " is not in priceData: no chart until it is added" };
-      if (c && c.offered === false) return { k: "gone", dot: "⊘", t: "FTMO no longer lists " + sym + " (priceData keeps its bars)" };
-      if (X.live() && q && q.live) return { k: "live", dot: "●", t: "live" };
-      return { k: "off", dot: "○", t: X.live() ? "not live yet" : "priceData's last complete bar (start with --live for real time)" };
+      var c = W.cat[sym], q = W.quotes[sym], a = addActive(sym), r, cp;
+      if (!held(sym)) {
+        if (a) return { k: "adding", dot: "⬇", label: a.label || a.state,
+                        t: sym + " is being added to priceData: " + (a.label || a.state) + (a.why ? " - " + a.why : "") };
+        r = addReq(sym);
+        return { k: "missing", dot: "⚠", t: sym + " is not in priceData: no chart until it is added" +
+                 (r && r.state === "failed" ? " (the last try failed: " + (r.why || "see its report") + ")" : "") };
+      }
+      cp = (X.SYMS[sym] || {}).costs_pending ? " · no FTMO cost model yet (its costs wait for review)" : "";
+      if (c && c.offered === false) return { k: "gone", dot: "⊘", t: "FTMO no longer lists " + sym + " (priceData keeps its bars)" + cp };
+      if (X.live() && q && q.live) return { k: "live", dot: "●", t: "live" + cp };
+      return { k: "off", dot: "○", t: (X.live() ? "not live yet" : "priceData's last complete bar (start with --live for real time)") + cp };
     }
     function rowHtml(r, i) {
       var cur = X.activeCell(), sel = W.sel === i ? " sel" : "";
@@ -169,7 +201,7 @@
       var s = r.symbol, st = state(s), q = W.quotes[s], ch = q ? q.c - q.p : null, pc = q ? ch / q.p * 100 : null, cls = ch == null ? "" : ch >= 0 ? "up" : "dn";
       return "<div class='wl" + (cur && cur.cfg.symbol === s ? " cur" : "") + sel + " st-" + st.k + "' draggable='true' data-i='" + i + "' data-s='" + esc(s) + "'>" +
         "<span class='dot' title='" + esc(st.t) + "'>" + st.dot + "</span><span class='s' title='" + esc((W.cat[s] || {}).desc || "") + "'>" + esc(s) + "</span>" +
-        "<span class='p'>" + (q ? X.fmtP(q.c, s) : "") + "</span>" +
+        "<span class='p'>" + (q ? X.fmtP(q.c, s) : st.k === "adding" ? "<span class='addl'>" + esc(st.label) + "</span>" : "") + "</span>" +
         "<span class='c " + cls + "'>" + (ch == null ? "" : (ch >= 0 ? "+" : "") + X.fmtP(ch, s)) + "</span>" +
         "<span class='c " + cls + "'>" + (pc == null ? "" : (pc >= 0 ? "+" : "") + pc.toFixed(2) + "%") + "</span>" +
         (X.live() ? "<span class='sp'>" + (q && q.sp != null ? q.sp.toFixed(1) : "") + "</span>" : "") +
@@ -221,14 +253,83 @@
       if (!held(sym)) { missingCard(sym); W.paint(); return; }
       X.pickSymbol(sym); W.paint();
     }
+    W.open = open;
+
+    // ---------------------------------------------------------------- adding a symbol to priceData (round 5 Phase 5)
+    var ACTIVE = ["queued", "waiting", "probing", "dumping", "verifying", "building", "second_session", "costs"];
+    W.adds = {}; W.addsOk = null; W.busy = null; W.aboutMin = 20; W.addTimer = null; W.toPd = {};
+    /** priceData's latest request for `sym` (its priceData name or FTMO's), or null. */
+    function addReq(sym) { return W.adds[String(sym || "").toUpperCase()] || null; }
+    function addActive(sym) { var r = addReq(sym); return r && ACTIVE.indexOf(r.state) >= 0 ? r : null; }
+    function anyActive(reqs) { return (reqs || []).some(function (r) { return ACTIVE.indexOf(r.state) >= 0; }); }
+    /** /api/pricedata/additions: at load, every 3 s while a request is active, and when the terminal banner asks (every
+     *  5 s while the terminal is closed). A request that ends is told; a built one reloads the symbols (it gets its
+     *  chart) and the catalogue (its rows take priceData's name). */
+    W.pollAdds = function () {
+      clearTimeout(W.addTimer); W.addTimer = null;
+      var wasActive = anyActive(Object.keys(W.adds).map(function (k) { return W.adds[k]; }));
+      return X.api("/api/pricedata/additions").then(function (j) {
+        var before = W.adds, now = {}, reqs = j.requests || [];
+        reqs.forEach(function (r) { now[r.symbol] = r; if (r.broker) now[String(r.broker).toUpperCase()] = r; });
+        W.adds = now; W.addsOk = !!j.available; W.busy = j.busy || null; W.aboutMin = j.about_min || W.aboutMin;
+        var ended = reqs.filter(function (r) { var b = before[r.symbol]; return b && ACTIVE.indexOf(b.state) >= 0 && ACTIVE.indexOf(r.state) < 0; });
+        ended.forEach(function (r) {
+          if (r.state === "built") X.toast("⬇ " + r.symbol + " is in priceData now (" + (r.why || "added") + "). Its FTMO costs wait for review: ChartLab quotes none until then.");
+          else if (r.state === "failed") X.toast("Adding " + r.symbol + " to priceData failed: " + (r.why || "see its report"), true);
+        });
+        var built = ended.some(function (r) { return r.state === "built"; });
+        return (built ? X.reloadSymbols().then(W.refreshCatalog) : Promise.resolve()).then(function () {
+          if (anyActive(reqs)) W.addTimer = setTimeout(W.pollAdds, 3000);
+          var card = $("addCard"), shownCard = card && !$("modal").classList.contains("hide");
+          if (shownCard) { if (held(card.dataset.s) || held(W.toPd[card.dataset.s])) X.closeModal(); else missingCard(card.dataset.s); }
+          W.paint(); X.termBanner();
+        });
+      }).catch(function () { if (wasActive) W.addTimer = setTimeout(W.pollAdds, 10000); });
+    };
+    function when(t) { return t ? String(t).replace("T", " ").slice(0, 16) : "?"; }
+    /** The card of a symbol priceData does not hold: why there is no chart, and "Add to priceData" or its progress. */
     function missingCard(sym) {
-      var c = W.cat[sym] || {};
-      X.modal(sym + " is not in priceData yet",
-        "<p>" + esc(sym) + (c.desc ? " (" + esc(c.desc) + (c.folder ? ", FTMO folder " + esc(c.folder) : "") + ")" : "") + " is offered by FTMO but priceData does not hold its bars.</p>" +
-        "<p>FTMO prices come from priceData only, so there is no chart and no preview from another source until it is added to priceData " +
-        "(README \"Add a New Symbol\": dump, audit, verify; about 8 minutes with the FTMO terminal closed).</p>" +
-        "<p class='muted small'>It stays in your list, marked ⚠.</p>");
+      var c = W.cat[sym] || {}, r = addReq(sym), a = addActive(sym), about = W.aboutMin || 20;
+      var h = "<div id='addCard' data-s='" + esc(sym) + "'><p>" + esc(sym) + (c.desc ? " (" + esc(c.desc) + (c.folder ? ", FTMO folder " + esc(c.folder) : "") + ")" : "") +
+        " is offered by FTMO but priceData does not hold its bars.</p>" +
+        "<p>FTMO prices come from priceData only, so there is no chart and no preview from another source until it is added to priceData.</p>";
+      if (a) {
+        var waiting = a.state === "queued" || a.state === "waiting";
+        h += "<p class='addst'><b>⬇ " + esc(a.label || a.state) + "</b>" + (a.why ? "<br><span class='small'>" + esc(a.why) + "</span>" : "") + "</p>" +
+          "<p class='small muted'>Asked " + esc(when(a.requested_at)) + (a.requested_by ? " by " + esc(a.requested_by) : "") + " · about " + about + " min · " +
+          (waiting ? "it starts by itself once the FTMO terminal is closed" : "keep the FTMO terminal closed until it finishes") + ".</p>" +
+          (waiting ? "<p><button class='tb' id='addCancel'>Cancel the request</button></p>" : "");
+      } else if (W.addsOk === false) {
+        h += "<p class='muted small'>This priceData cannot add symbols by itself yet (no symbol registry): add it by hand (priceData README \"Add a New Symbol\").</p>";
+      } else {
+        if (r && r.state === "failed") h += "<p class='warn'>The last try failed: " + esc(r.why || "") + (r.result && r.result.report ? " <span class='muted small'>(priceData " + esc(r.result.report) + ")</span>" : "") + "</p>";
+        if (r && r.state === "cancelled") h += "<p class='muted small'>The last request was cancelled.</p>";
+        h += "<p>priceData's own job adds it: FTMO's spec, a download from 2019, every audit as a gate (nothing reaches priceData when one fails), " +
+          "the build, a check in a second fresh session, then FTMO's costs, PREPARED for review (ChartLab quotes no cost for it until they are adopted). " +
+          "About " + about + " minutes with the FTMO terminal CLOSED: if it is open, the job waits and starts by itself once you close it.</p>" +
+          "<p><button class='tb on' id='addGo'>" + (r && r.state === "failed" ? "Try again" : "Add to priceData") + "</button> <span id='addErr' class='warn small'></span></p>";
+      }
+      h += "<p class='muted small'>It stays in your list, marked " + (a ? "⬇" : "⚠") + ".</p></div>";
+      X.modal(sym + " is not in priceData yet", h);
+      if ($("addGo")) $("addGo").onclick = function () { W.requestAdd(sym); };
+      if ($("addCancel")) $("addCancel").onclick = function () { W.cancelAdd(a.symbol); };
     }
+    W.missingCard = missingCard;
+    W.requestAdd = function (sym) {
+      var b = $("addGo"); if (b) { b.disabled = true; b.textContent = "Asking priceData…"; }
+      return X.post("/api/pricedata/add", { symbol: (W.cat[sym] || {}).broker || sym }).then(function (j) {
+        X.toast("⬇ " + j.request.symbol + ": " + (j.request.label || j.request.state) + (j.busy ? ". " + j.busy : ""));
+        return W.pollAdds();
+      }).catch(function (e) {
+        var m = $("addErr"); if (m) m.textContent = e.message;
+        var b2 = $("addGo"); if (b2) { b2.disabled = false; b2.textContent = "Add to priceData"; }
+        X.toast(sym + ": " + e.message, true);
+      });
+    };
+    W.cancelAdd = function (pdSym) {
+      return X.post("/api/pricedata/cancel", { symbol: pdSym }).then(function () { X.toast(pdSym + ": the request is cancelled"); return W.pollAdds(); })
+        .catch(function (e) { X.toast(e.message, true); return W.pollAdds(); });
+    };
     function menu(x, y) {
       X.popup(x, y, [
         { label: "New list…", run: function () { W.newList(); } },
@@ -270,7 +371,8 @@
             var inl = W.symbols().indexOf(h.symbol) >= 0;
             return head + "<div class='hit" + (n === k ? " on" : "") + (inl ? " inl" : "") + "' data-s='" + esc(h.symbol) + "'><b>" + esc(h.symbol) + "</b>" +
               "<span class='muted small'>" + esc(h.desc || "") + (h.folder ? " · " + esc(h.folder) : h.group ? " · " + esc(h.group) : "") + "</span>" +
-              (h.held ? "" : "<span class='warn small' title='not in priceData: no chart until it is added'> ⚠</span>") + (inl ? "<span class='muted small'> ✓</span>" : "") + "</div>";
+              (h.held ? "" : addActive(h.symbol) ? "<span class='small addl' title='being added to priceData'> ⬇</span>" :
+                "<span class='warn small' title='not in priceData: no chart until it is added'> ⚠</span>") + (inl ? "<span class='muted small'> ✓</span>" : "") + "</div>";
           }).join("") : "<div class='hit none muted'>nothing matches " + esc(q.value) + "</div>";
           Array.prototype.forEach.call(box.querySelectorAll(".hit[data-s]"), function (h) {
             h.onmousedown = function (e) { e.preventDefault(); addSymbol(h.dataset.s); paint(); };
@@ -339,6 +441,7 @@
     W.debug = function () {
       return { active: W.doc && W.doc.active, lists: W.doc ? W.doc.lists.map(function (l) { return l.name; }) : [], rows: rows().slice(),
         rev: W.rev, sel: W.sel, focus: W.focus, quotes: W.quotes, catalog: W.catInfo, catalogSize: W.catList.length,
+        adds: W.adds, addsOk: W.addsOk, busy: W.busy, polling: !!W.addTimer, card: $("addCard") ? $("addCard").dataset.s : null,
         states: W.symbols().reduce(function (o, s) { o[s] = state(s).k; return o; }, {}) };
     };
     return W;

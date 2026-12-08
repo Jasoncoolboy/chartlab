@@ -2,7 +2,7 @@
 
 What it proves:
 
-* on REAL priceData bars (EURUSD, the last ~40 days, cut ~4.5 days before the data end, the rest handed to the live
+* on REAL priceData bars (EURUSD, the last ~40 days, cut at a Friday close >= 4 days before the end, the rest to the live
   layer as priceData's LiveSync writes it): the feed's frames with the live bars equal priceData's own NATIVE bars on
   M1, M5, M15, M30, H1, H4, D1, W1 and MN, bar for bar (the live higher timeframes are built from M1 - MT5's grid,
   the weekend and the week / month boundaries inside the window), complete bars only, and a built H2 equals the same
@@ -84,8 +84,13 @@ class FakeSync:
         return dict(self.tk) if self.tk else None
 
 
-def make_root(tmp: Path, days: int = 40, cut_hours: int = 108):
-    """A priceData root: the real package, the last `days` of real EURUSD, clean up to T0, the rest in data/live."""
+def make_root(tmp: Path, days: int = 40, cut_hours: int | None = None):
+    """A priceData root: the real package, the last `days` of real EURUSD, clean up to T0, the rest in data/live.
+
+    T0 is `cut_hours` before the data end, or by default the LAST BAR OF A FRIDAY: the latest one that leaves at least
+    4 days of bars after the weekend, so the live part starts after a weekend and holds a week boundary on any day
+    priceData ends. (The default was "108 h before the end": a Friday close only when priceData ends on a Thursday;
+    the 2026-12-08 refresh moved the end to a Tuesday and two splice tests failed on the data's weekday.)"""
     shutil.copytree(REAL / "price_data", tmp / "price_data", ignore=shutil.ignore_patterns("__pycache__"))
     (tmp / "data" / "clean").mkdir(parents=True)
     for f in ("manifest.json", "verification.json"):
@@ -93,7 +98,18 @@ def make_root(tmp: Path, days: int = 40, cut_hours: int = 108):
     full = {tf: pd.read_parquet(REAL / "data" / "clean" / "EURUSD" / f"EURUSD_{tf}.parquet") for tf in TFS}
     end = full["M1"].index[-1]
     full["M1"] = full["M1"][full["M1"].index >= end - pd.Timedelta(days=days)]
-    t0 = full["M1"].index[full["M1"].index <= end - pd.Timedelta(hours=cut_hours)][-1]
+    idx = full["M1"].index
+    if cut_hours is not None:
+        t0 = idx[idx <= end - pd.Timedelta(hours=cut_hours)][-1]
+    else:
+        t0 = None
+        for fri in sorted(idx[idx.dayofweek == 4].normalize().unique(), reverse=True):
+            last = idx[idx < fri + pd.Timedelta(days=1)][-1]                # that Friday's last bar
+            after = idx[idx > last]
+            if len(after) and end - after[0] >= pd.Timedelta(days=4):
+                t0 = last
+                break
+        assert t0 is not None, f"no Friday with 4 days of bars after its weekend in the last {days} days"
     d = tmp / "data" / "clean" / "EURUSD"
     d.mkdir()
     for tf, df in full.items():
@@ -573,6 +589,21 @@ class TouchAlertTest(unittest.TestCase):
             self.assertEqual(len(ev), 1)
             self.assertIn("back", ev[0]["name"])
             self.assertEqual(eng.check(now=1120), [])
+            # a priceData job PAUSES the layer (its own MT5 sessions): the message must not say to open the terminal
+            why = "priceData is busy (adding EURSEK): keep the FTMO terminal closed until it finishes"
+            feed.live_status = lambda: {"state": "paused", "why": why, "terminal_open": False, "server_now": None}
+            ev = eng.check(now=1200) or eng.check(now=1240)
+            self.assertEqual(len(ev), 1)
+            self.assertIn("DOWN", ev[0]["name"])
+            self.assertIn("keep the FTMO terminal closed", ev[0]["text"])
+            self.assertNotIn("Open the FTMO terminal", ev[0]["text"])
+            # the control: a plain closed terminal still asks to open it
+            feed.live_status = lambda: {"state": "live", "why": "", "terminal_open": True, "server_now": None}
+            self.assertIn("back", eng.check(now=1300)[0]["name"])
+            feed.live_status = lambda: {"state": "down", "why": "the FTMO terminal is closed", "terminal_open": False,
+                                        "server_now": None}
+            ev = eng.check(now=1310) or eng.check(now=1350)
+            self.assertIn("Open the FTMO terminal again", ev[0]["text"])
         finally:
             alerts.HEALTH_GRACE_S = old
 

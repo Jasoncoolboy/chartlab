@@ -590,9 +590,13 @@ class TestRealPriceData(unittest.TestCase):
 
     def test_clean_years_only_and_pricedata_verified_every_timeframe(self):
         tfs = ("M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN")
+        # priceData's own verdicts later than the house floor (its DATA_QUALITY_NOTES "clean_from_reason"): GER40's 2022
+        # holds hour aggregates and zero spreads. Since v0.12.0 SYMBOLS is priceData's registry (33, not the old 9);
+        # a new exception must be noticed here.
+        house, later = pd.Timestamp("2022-01-01"), {"GER40": pd.Timestamp("2023-01-01")}
         for sym in pricedata.SYMBOLS:
             cf = pricedata.clean_from(sym, REAL_PRICEDATA)
-            self.assertEqual(cf, pd.Timestamp("2022-01-01"), sym)
+            self.assertEqual(cf, later.get(sym, house), sym)
             df = pricedata.load_frame(sym, "H4", root=REAL_PRICEDATA, clock="server")
             self.assertGreaterEqual(df.index[0], cf, sym)
             st = pricedata.verification_status(sym, tfs, REAL_PRICEDATA)

@@ -6,14 +6,17 @@ ChartLab launcher (owner, 2026-12-04). The desktop shortcut "ChartLab" runs it (
       Yes    = open the FTMO terminal now (it joins your desktop session; closing ChartLab never closes it)
       No     = start ChartLab anyway (live charts and alerts start by themselves when you open the terminal)
       Cancel = do nothing
+    While priceData needs the terminal CLOSED (a symbol being added, or another priceData job; "python run.py busy"
+    says why), it is never offered: the box says to keep it closed, OK = start ChartLab, Cancel = do nothing.
  3. Starts "python run.py serve --live" in a minimized window titled "ChartLab live" (close it to stop ChartLab).
  4. Waits until the page answers, then opens it in a new Edge tab; a popup says why if ChartLab does not start.
 
 While ChartLab runs, a terminal that closes brings ChartLab's own popup (terminal.py: Yes opens it again) and a banner
 on the page; ChartLab keeps running and carries on by itself when the terminal is back. Nothing of this script stays.
 
-Switches (tests): -Answer Yes|No|Cancel answers the dialog without showing it, -NoBrowser prints the URL instead of
-opening Edge, -Port, -Workspace (a scratch folder keeps the owner's alerts and channels out of a test), -Terminal.
+Switches (tests): -Answer Yes|No|OK|Cancel answers the dialog without showing it, -NoBrowser prints the URL instead
+of opening Edge, -Port, -Workspace (a scratch folder keeps the owner's alerts and channels out of a test), -Terminal,
+-PriceData (the priceData root asked whether it is busy; default PRICEDATA_ROOT or ChartLab's usual folder).
 Kept ASCII-only: Windows PowerShell 5.1 reads a file without a BOM as the ANSI code page.
 #>
 param(
@@ -22,7 +25,8 @@ param(
     [string]$Terminal = "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe",
     [string]$Answer = "",
     [switch]$NoBrowser,
-    [int]$WaitSeconds = 120
+    [int]$WaitSeconds = 120,
+    [string]$PriceData = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -69,12 +73,40 @@ Write-Log "launcher: port $Port, workspace $(if ($Workspace) { $Workspace } else
 # 1. already running: only the tab
 if (Test-ChartLab) { Write-Log "ChartLab already answers on $url"; Open-Page; exit 0 }
 
+$py = (Get-Command python -ErrorAction SilentlyContinue)
+if (-not $py) { Show-Box "Python was not found (python on PATH)." "OK" "Error" | Out-Null; exit 3 }
+
+# Why priceData needs the FTMO terminal closed now (a symbol being added, another priceData job), or "".
+function Get-PriceDataBusy {
+    $busyArgs = @("-u", "run.py", "busy")
+    if ($PriceData) { $busyArgs += @("--root", $PriceData) }
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"                 # 5.1: a warning on stderr must not abort the check
+    Push-Location $root
+    try {
+        $out = & $py.Source @busyArgs 2>$null
+        return ((@($out) | Where-Object { $_ }) -join " ").Trim()
+    } catch { return "" } finally { Pop-Location; $ErrorActionPreference = $eap }
+}
+
 # 2. the FTMO terminal
 if (-not (Test-Terminal)) {
-    $a = Show-Box ("The FTMO terminal is not open.`n`nChartLab's live charts and alerts read it.`n`n" +
-                   "Yes  =  open the FTMO terminal now`n" +
-                   "No  =  start ChartLab anyway (live starts by itself when you open the terminal)`n" +
-                   "Cancel  =  do nothing") "YesNoCancel" "Warning"
+    $busy = Get-PriceDataBusy
+    if ($busy) {
+        Write-Log "priceData is busy: $busy"
+        $a = Show-Box ("$busy`n`nThe FTMO terminal is not offered now: priceData's job opens its own MT5 sessions " +
+                       "and stops if the terminal runs.`n`n" +
+                       "OK  =  start ChartLab (live charts and alerts start by themselves when you open the terminal " +
+                       "after priceData has finished)`n" +
+                       "Cancel  =  do nothing") "OKCancel" "Information"
+        if ($a -eq "Cancel") { Write-Log "cancelled"; exit 1 }
+        $a = "No"                                       # never open the terminal while priceData needs it closed
+    } else {
+        $a = Show-Box ("The FTMO terminal is not open.`n`nChartLab's live charts and alerts read it.`n`n" +
+                       "Yes  =  open the FTMO terminal now`n" +
+                       "No  =  start ChartLab anyway (live starts by itself when you open the terminal)`n" +
+                       "Cancel  =  do nothing") "YesNoCancel" "Warning"
+    }
     if ($a -eq "Cancel") { Write-Log "cancelled"; exit 1 }
     if ($a -eq "Yes") {
         if (-not (Test-Path -LiteralPath $Terminal)) {
@@ -87,10 +119,9 @@ if (-not (Test-Terminal)) {
 } else { Write-Log "the FTMO terminal is open" }
 
 # 3. ChartLab in a minimized window ("|| pause" keeps it open with the reason when it stops on an error)
-$py = (Get-Command python -ErrorAction SilentlyContinue)
-if (-not $py) { Show-Box "Python was not found (python on PATH)." "OK" "Error" | Out-Null; exit 3 }
 $serve = "-u run.py serve --live --port $Port"
 if ($Workspace) { $serve += " --workspace `"$Workspace`"" }
+if ($PriceData) { $serve += " --root `"$PriceData`"" }
 $cmd = "/c title ChartLab live - close this window to stop ChartLab & `"$($py.Source)`" $serve || pause"
 Write-Log "starting: cmd.exe $cmd"
 $proc = Start-Process -FilePath "cmd.exe" -ArgumentList $cmd -WorkingDirectory $root -WindowStyle Minimized -PassThru
