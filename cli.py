@@ -426,6 +426,16 @@ def cmd_serve(args):
                  popup=not args.no_popup)
 
 
+def cmd_busy(args):
+    """One line: why priceData needs the FTMO terminal closed now (an addition waits or runs, or a priceData job holds
+    its maintenance lock), or nothing. The launcher (scripts/ChartLab.ps1) asks it before offering to open the
+    terminal."""
+    from . import adding
+    text = adding.Additions(args.root).busy_text()
+    if text:
+        print(text)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="chartlab")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -575,6 +585,11 @@ def main(argv=None):
     p.add_argument("--no-popup", action="store_true",
                    help="live mode: no popup when the FTMO terminal closes (the page still shows a banner)")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("busy", help="print why priceData needs the FTMO terminal closed now (a symbol being added, "
+                                    "or a priceData job running); nothing when it does not")
+    p.add_argument("--root", default=None, help="priceData root (default PRICEDATA_ROOT or the usual folder)")
+    p.set_defaults(func=cmd_busy)
 
     args = parser.parse_args(argv)
     try:

@@ -73,6 +73,8 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 .wl .p{min-width:60px;text-align:right}
 .wl .dot{width:12px;font-size:10px;text-align:center}
 .wl.st-live .dot{color:var(--up)}.wl.st-off .dot{color:var(--muted)}.wl.st-missing .dot,.wl.st-gone .dot{color:var(--warn)}
+.wl.st-adding .dot,.addl{color:var(--acc)}.wl .p .addl{font-size:10px;white-space:nowrap}
+#mBody .addst{border-left:3px solid var(--acc);padding:4px 8px;background:rgba(41,98,255,.08)}
 .wl.st-missing .s,.wl.st-missing .p{opacity:.6}
 .wl .x,.wsec .x{visibility:hidden;color:var(--muted);padding:0 2px;cursor:pointer}
 .wl:hover .x,.wsec:hover .x{visibility:visible}.wl .x:hover,.wsec .x:hover{color:var(--down)}

@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
+Round 5, Phase 5: adding a symbol through priceData (plan §4.1, P-2 to P-4). Owner, 2026-12-07: "a symbol priceData
+lacks is downloaded through priceData"; Q3: a queued addition runs "as soon as you close it" (the FTMO terminal), and
+ChartLab never closes it. ChartLab only ASKS: priceData's own job (`scripts/add_symbol.py`, priceData PR #4 with the
+symbol registry and the maintenance lock) does the work, with every check of priceData's README "Add a New Symbol".
+With an older priceData the card says to add the symbol by hand, as before. ⛔ **No real addition has been run yet**:
+the first one needs the owner present with the FTMO terminal closed (plan §6). Data integrity:
+`tests/test_round5_add.py`, priceData `tests/test_add_symbol.py`.
+
+| measured on this PC, 2026-12-08 (`python tests/bench_round5.py add`) | time |
+|---|---|
+| `Additions.summary`, fresh: 2 requests, priceData's lock and the MT5 process list (the page asks every 3 s while a request is active, every 5 s while the terminal is closed) | 16 ms |
+| ... of which the MT5 process list (`jobs.mt5_terminals`; a Toolhelp snapshot measured the same, 6.6 ms) | 6.9 ms |
+| `Additions.summary` / `busy_text`, cached 1 s (the popup's check while the terminal is closed) | 0.001 / 0.002 ms |
+| `jobs.current_job` (priceData's paused live layer looks every few seconds) | 0.25 ms |
+| the catalogue view at FTMO's size (1,200 symbols) with the name map and the requests (0.11.0: 3.2 ms without them) | 3.9 ms |
+| `registry.refresh` when nothing changed (one `stat`) / `'EURSEK' in pricedata.SYMBOLS` | 0.025 / 0.035 ms |
+| `pricedata.package()` once loaded (the fast path, no lock) | 0.001 ms |
+| `feed.symbols()`: the first (geometry from `COST_MODELS` or the registry) / again (the manifest's stamp unchanged) | 120 / 0.05 ms |
+
+### Added
+
+- **Add to priceData** (the ⚠ card of a symbol priceData lacks, `assets/workstation/watch.js`): the button asks
+  priceData; the row shows ⬇ and priceData's step (queued, waiting for the FTMO terminal to close, probing FTMO's spec,
+  downloading from 2019, checking every bar, building, verifying in a fresh session, probing costs); **Cancel** while
+  queued or waiting; the reason when priceData refuses (only FX, metals and USD index CFDs; the rest by hand) or a
+  check fails, with **Try again**. Once built, the symbol list reloads and the row gets its chart, without a restart;
+  a row named with FTMO's name (`US100.cash`) takes priceData's (`US100`). The **+** search marks a symbol being added.
+- `adding.py`: ChartLab's one reader of priceData's requests and its maintenance lock. Its `busy_text` is the one
+  "keep the FTMO terminal closed until it finishes" text, used by the banner, the popup, `/api/terminal/open` and the
+  launcher (`python run.py busy`).
+- API: `GET /api/pricedata/additions`, `POST /api/pricedata/add`, `POST /api/pricedata/cancel` (JSON `{symbol}`;
+  400 with priceData's reason, 501 for a priceData without the add job); `/api/info` `additions`; `/api/catalog` rows
+  carry `adding`, and FTMO's names map to priceData's through its registry (`US30.cash` = `US30`).
+- **While priceData works** (an addition or a refresh holds its lock): the popup shows an OK note, never the question
+  to open the terminal, and asks once the job has ended; the banner says keep it closed, with no button;
+  `/api/terminal/open` answers 409; the launcher shows an OK / Cancel box and does not offer the terminal
+  (`-PriceData`, `-Answer OK`). priceData's live layer reports the new state **PAUSED** (badge, banner) instead of
+  attaching to the job's own terminal sessions.
+- **No FTMO cost model yet**: a symbol priceData added has no cost until a person adopts its prepared costs.
+  `/api/costs` answers `pending` with priceData's reason; digits / point / pip come from the registry's probed spec;
+  the position tool's label says so, practice orders on it are refused, and `pricedata.cost_model` raises
+  `pricedata.CostsPending`.
+- `pricedata.SYMBOLS` is priceData's registry (a live sequence: a symbol added appears in a running process; an
+  older priceData: the manifest's list, then the old nine); `pricedata.broker_names`, `costs_pending`, `geometry`,
+  `registry_module`, `additions_module`, `jobs_module`.
+
+### Fixed
+
+- `pricedata.package()` could hand a server thread the HALF-LOADED priceData package (it sits in `sys.modules`
+  before its code has run): `/api/symbols` failed with `no attribute 'COST_MODELS'` when the page's first requests
+  arrived together (found by the new page test). The look-up and the load now hold one lock; a loaded package is
+  returned at once. Control: the old look-up failed 8 of 8 rounds of an 8-thread race.
+- `pricedata.package()` gave the name `price_data` to whichever priceData root it loaded FIRST. A test's scratch copy
+  could then shadow the real package for the rest of the process (priceData's own `import price_data` got it), and
+  once its folder was deleted the registry could not find its `symbols.json` (FileNotFoundError; found when pytest
+  ran `test_round5_watch`'s end-to-end test after `test_live_feed`). Only the real priceData (`DEFAULT_ROOT`) takes
+  the name now. Control: the old rule serves the deleted copy in the new test's scenario.
+- The alerts' "live feed DOWN" message no longer says "Open the FTMO terminal again" while priceData needs it closed.
+- `feed.symbols()` is rebuilt when priceData's manifest changes, so a symbol added appears without a restart.
+- Tests that depended on the weekday of priceData's data end: `make_root`'s default cut is the close of the latest
+  Friday with at least 4 days of bars after its weekend (it was "108 h before the end", a Friday close only when
+  priceData ends on a Thursday; the 2026-12-08 refresh moved the end to a Tuesday and two splice tests failed).
+  `test_pipeline` expects priceData's own later `clean_from` for GER40 (2023-01-01) now that `SYMBOLS` covers all 33.
+
+### Tests
+
+- `tests/test_round5_add.py` (17): requests, refusals with priceData's reason, cancel, the busy text from priceData's
+  lock, an older priceData (unavailable, not an error); the popup during a job (control: without a job it asks at
+  once); the API on a scratch priceData root; a cost-pending symbol listed without a restart with no cost quoted;
+  `pricedata.SYMBOLS` = the registry, its fallbacks; the package race and the package name (controls above); the
+  page in headless Edge.
+- `tests/test_live_feed.py`: the feed-down message while PAUSED (control: a plain closed terminal still asks to open
+  it). `tests/test_live_resume.py`: `/api/terminal/open` no longer depends on the real priceData lock.
+- Full suite: 360 pass in 5 min 46 s (priceData's: 138 in 4 min 54 s).
+
 ## [0.11.0] - 2026-12-07
 
 Round 5, Phase 4: the watchlist and the live set (plan §4.1). Owner, 2026-12-07: "a watchlist ... from FTMO's

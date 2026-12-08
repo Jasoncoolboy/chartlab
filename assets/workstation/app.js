@@ -952,6 +952,7 @@
     var risk = d && d.style ? d.style.stopLevel : null, reward = d && d.style ? d.style.profitLevel : null;
     if (!(risk > 0) || !(reward > 0)) return "";
     var text = "RR " + (reward / risk).toFixed(2), cost = COSTS[sym];
+    if (cost && cost.pending) return text + "  ·  no FTMO cost model yet";
     if (cost) {
       var rp = risk / info.pip, wp = reward / info.pip;
       var win = (wp - cost.all_in_pips["1"]) / rp, loss = -(rp + cost.all_in_pips["2"]) / rp;
@@ -1912,6 +1913,7 @@
   function placeOrder(side, type, price, opt) {
     if (!R || R.cursor == null) { toast("practice trades run in replay: start one first (Shift+R)", true); return null; }
     var c = activeCell(), sym = c.cfg.symbol;
+    if (COSTS[sym] && COSTS[sym].pending) { toast("practice trades need priceData's FTMO costs: " + COSTS[sym].why, true); return null; }
     if (!COSTS[sym] || !COSTS[sym].commission_line) { loadCosts(sym, true); toast("loading " + sym + " costs, try again in a moment", true); return null; }
     if (!PR) practiceNew();
     if (PR.walking) { toast("practice: still walking the last step, try again in a moment", true); return null; }
@@ -2027,9 +2029,10 @@
       return;
     }
     var c = activeCell(), sym = c ? c.cfg.symbol : "", live = R && R.cursor != null, px = lastPrice(sym), cost = COSTS[sym];
+    if (cost && cost.pending) cost = null;                       // no FTMO cost model yet: no ask, no fill (placeOrder says why)
     var sp = cost && SYMS[sym] ? cost.spread_pip * SYMS[sym].pip : 0, dflt = c ? atrPips(c) : null;
-    var h = "<div class='row small'>" + (live ? "<b>" + esc(sym) + "</b>&nbsp;bid " + fmtP(px, sym) + " · ask " + fmtP(px != null ? px + sp : null, sym) +
-      " <span class='muted'>(spread " + (cost ? cost.spread_pip : "?") + " pips)</span>" : "<span class='muted'>Practice trades run in replay (Shift+R). Orders fill on the next M1 bar with priceData's FTMO costs.</span>") + "</div>";
+    var h = "<div class='row small'>" + (live ? "<b>" + esc(sym) + "</b>&nbsp;bid " + fmtP(px, sym) + " · ask " + (cost ? fmtP(px != null ? px + sp : null, sym) : "?") +
+      " <span class='muted'>(spread " + (cost ? cost.spread_pip + " pips" : (SYMS[sym] || {}).costs_pending ? "unknown: no FTMO cost model yet" : "? pips") + ")</span>" : "<span class='muted'>Practice trades run in replay (Shift+R). Orders fill on the next M1 bar with priceData's FTMO costs.</span>") + "</div>";
     h += "<div class='ticket'><select id='trType'><option value='market'>Market</option><option value='limit'>Limit</option><option value='stop'>Stop</option></select>" +
       "<input id='trPrice' placeholder='price' title='Limit / stop price'>" +
       "<label>SL <input id='trSl' placeholder='" + (dflt ? dflt : "pips") + "' title='Stop, pips from the fill (empty: 2 x ATR14)'></label>" +
@@ -2577,18 +2580,30 @@
     var p = jobs.length ? Promise.all(jobs.map(function (c) { return c.liveStep(); })) :
       (Date.now() - LIVE.last > 5000 && activeCell() ? api("/api/live?symbol=" + activeCell().cfg.symbol + "&tf=M1").then(function (j) { LIVE.status = j.status; }) : Promise.resolve());
     if (jobs.length || Date.now() - LIVE.last > 5000) LIVE.last = Date.now();
+    if ((LIVE.status || {}).terminal_open === false && WL && Date.now() - (LIVE.addsAt || 0) > 5000) {
+      LIVE.addsAt = Date.now(); WL.pollAdds();       // is priceData busy? (the banner's text and its button)
+    }
     p.catch(function () { LIVE.status = { state: "unreachable", why: "the ChartLab server did not answer" }; })
       .then(function () { paintLive(); setTimeout(liveTick, 1000); });
   }
-  /** The banner over the charts: the FTMO terminal closed (with a button to open it), or the server gone. */
+  /** The banner over the charts: the FTMO terminal closed (with a button to open it), or the server gone. While
+   *  priceData needs the terminal closed (a symbol being added, or another priceData job: watch.js asks
+   *  /api/pricedata/additions), it says so and offers no button (round 5 Phase 5). */
   function paintTermBanner() {
     var tb = $("termBanner"), st = LIVE.status || {};
     var kind = !LIVE.on ? "" : st.terminal_open === false ? "closed" : st.state === "unreachable" ? "gone" : "";
-    if (kind === "" && LIVE.banner === "closed" && st.state === "live") toast("● Live again: the FTMO terminal is back; the missed minutes are caught up");
-    if (kind === LIVE.banner) return;
-    LIVE.banner = kind;
+    // the live layer PAUSES while a priceData job runs (its own MT5 sessions; terminal_open false): its why is the
+    // fallback until watch.js has asked /api/pricedata/additions
+    var busy = kind !== "closed" ? "" : (WL && WL.busy) || (st.state === "paused" ? String(st.why || "") : ""),
+      key = kind + (busy ? "|" + busy : "");
+    if (kind === "" && String(LIVE.banner || "").indexOf("closed") === 0 && st.state === "live") toast("● Live again: the FTMO terminal is back; the missed minutes are caught up");
+    if (key === LIVE.banner) return;
+    LIVE.banner = key;
     tb.classList.toggle("hide", !kind);
-    if (kind === "closed") {
+    if (busy) {
+      tb.innerHTML = "<b>⚠ The FTMO terminal is closed: keep it closed.</b><span>" + esc(busy) + " Live charts and alerts are paused; they carry on by " +
+        "themselves when you open the terminal after that (the missed minutes are caught up and checked).</span>";
+    } else if (kind === "closed") {
       tb.innerHTML = "<b>⚠ The FTMO terminal is closed.</b><span>Live charts and alerts are paused. ChartLab carries on by itself when the terminal is open again; the missed minutes are caught up and checked.</span>" +
         "<button class='tb' id='tbOpen'>Open FTMO terminal</button>";
       $("tbOpen").onclick = function () {
@@ -2621,8 +2636,20 @@
       scheduleSave: scheduleSave, paintHeader: paintHeader, pickSymbol: pickSymbol, fmtP: fmtP,
       fmtTime: function (t) { return C.fmtTime(t, OFF); }, replaying: function () { return !!R; }, cells: function () { return cells; },
       relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); },
-      api: api, put: put, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
+      api: api, put: put, post: post, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
+      reloadSymbols: reloadSymbols, termBanner: function () { paintTermBanner(); },
       live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; } };
+  }
+  /** /api/symbols again: a symbol priceData has just added gets its chart (round 5 Phase 5). SYMS changes in place
+   *  (desk.js and watch.js hold it); a cost answer kept for a symbol whose costs were pending is asked again. */
+  function reloadSymbols() {
+    return api("/api/symbols").then(function (j) {
+      var seen = {};
+      SYMLIST = j.symbols;
+      SYMLIST.forEach(function (s) { seen[s.symbol] = 1; SYMS[s.symbol] = Object.assign(SYMS[s.symbol] || {}, s); });
+      Object.keys(SYMS).forEach(function (k) { if (!seen[k]) delete SYMS[k]; });
+      Object.keys(COSTS).forEach(function (k) { if (COSTS[k] && COSTS[k].pending) delete COSTS[k]; });
+    });
   }
 
   // ------------------------------------------------------------------ boot

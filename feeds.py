@@ -191,7 +191,7 @@ class PriceDataFeed:
         self.disk_hits = self.disk_misses = 0
         self._weekend: dict = {}
         self._lock = threading.RLock()
-        self._symbols = None
+        self._symbols, self._symbols_stamp = None, None
         self.live = live                              # a priceData LiveSync, or None (clean bars only)
         self._ext: dict = {}                          # (symbol, tf, pre_clean) -> ((base stamp, live stamp), frame)
 
@@ -203,30 +203,37 @@ class PriceDataFeed:
     def _path(self, symbol: str, tf: str) -> Path:
         return pricedata.parquet_path(symbol, tf, self.root)
 
+    def _manifest_stamp(self):
+        try:
+            st = (Path(self.root) / "data" / "clean" / "manifest.json").stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def symbols(self) -> list:
-        """Every symbol priceData lists, with its digits, pip, clean dates and timeframes."""
-        if self._symbols is not None:
+        """Every symbol priceData lists, with its digits, pip, clean dates and timeframes. Kept until priceData's
+        manifest changes (round 5 Phase 5: a symbol priceData's add job adds shows up without a restart; one stat a
+        call). ``costs_pending``: priceData holds its bars but no FTMO cost model yet (its geometry comes from the
+        spec priceData probed)."""
+        stamp = self._manifest_stamp()
+        if self._symbols is not None and self._symbols_stamp == stamp:
             return self._symbols
         out = []
         entries = pricedata.manifest(self.root).get("symbols") or {}       # one parse for the whole catalogue
         for sym, info in entries.items():
-            try:
-                cm = pricedata.cost_model(sym, self.root)
-            except ValueError:
-                cm = {}
-            point = cm.get("point")
-            digits = int(round(-math.log10(point))) if point else None
+            geo = pricedata.geometry(sym, self.root)
             native = [tf for tf in NATIVE if self._path(sym, tf).exists()]
             units = sorted({u for src, us in UNITS_FROM.items() if src in native for u in us}, key=timeframes.UNITS.index)
             built = [tf for tf in ORDER if tf not in NATIVE and timeframes.split(tf)[0] in units]
             info = info or {}
             cf, pcf = pricedata.clean_from(sym, self.root, info=info), pricedata.pre_clean_from(sym, self.root, info=info)
-            out.append({"symbol": sym, "digits": digits, "pip": cm.get("pip"), "point": point,
+            out.append({"symbol": sym, "digits": geo["digits"], "pip": geo["pip"], "point": geo["point"],
+                        "costs_pending": geo["costs_pending"],
                         "clean_from": _sec(pricedata.server_to_utc(cf)) if cf is not None else None,
                         "pre_clean_from": _sec(pricedata.server_to_utc(pcf)) if pcf is not None else None,
                         "timeframes": [tf for tf in ORDER if tf in native or tf in built],
                         "built": built, "units": units})
-        self._symbols = out
+        self._symbols, self._symbols_stamp = out, stamp
         return out
 
     def symbol_info(self, symbol: str) -> dict:
@@ -566,9 +573,14 @@ class PriceDataFeed:
 
     def costs(self, symbol: str, price=None) -> dict:
         """priceData's cost model for ``symbol`` and its all-in round-trip cost in pips at ``price``."""
-        sym = self.symbol_info(symbol)["symbol"]
+        info = self.symbol_info(symbol)
+        sym = info["symbol"]
         pkg = pricedata.package(self.root)
-        cm = pricedata.cost_model(sym, self.root)
+        try:
+            cm = pricedata.cost_model(sym, self.root)
+        except pricedata.CostsPending as exc:          # priceData added it; its costs wait for review: quote none
+            return {"symbol": sym, "pending": True, "why": str(exc), "pip": info.get("pip"),
+                    "point": info.get("point"), "source": "priceData COST_MODELS (docs/COSTS.md): not adopted yet"}
         px = float(price) if price not in (None, "") else None
         if px is not None and not (math.isfinite(px) and px > 0):
             raise FeedError(f"price must be a positive number, got {price!r}")
@@ -608,7 +620,8 @@ class PriceDataFeed:
         return int(seq), out
 
     def live_status(self) -> dict | None:
-        """The live layer's status (state live / down / stale / stopped, integrity, server time), None when not live."""
+        """The live layer's status (state live / down / stale / paused / stopped, integrity, server time), None when not
+        live. ``paused``: a priceData job runs its own MT5 sessions (``job``; ``terminal_open`` false, keep it closed)."""
         if self.live is None:
             return None
         st = dict(self.live.status)

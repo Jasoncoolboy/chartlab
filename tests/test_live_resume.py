@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_live_feed import (HAVE_BROWSER, HAVE_DATA, PAGE_TAIL, REAL, FakeSync, make_root, np, pd)  # noqa: E402
 
 if pd is not None:
-    from chartlab import alerts, feeds, server, sources, terminal  # noqa: E402
+    from chartlab import adding, alerts, feeds, server, sources, terminal  # noqa: E402
 if HAVE_BROWSER:
     from cdp import Browser  # noqa: E402
 
@@ -148,6 +148,8 @@ class OpenTerminalTest(unittest.TestCase):
             plain = server.make_server(0, feed=feeds.PriceDataFeed(REAL), workspace=tmp / "b", alert_engine=False)
             live.hooks["open_terminal"] = lambda: calls.append(1) or {"started": True, "why": "fake"}
             plain.hooks["open_terminal"] = lambda: calls.append(2) or {"started": True, "why": "fake"}
+            for s in (live, plain):               # priceData's requests and lock: a scratch folder (a real job
+                s.hooks["additions"] = adding.Additions(REAL, data_root=tmp)    # running would answer 409)
             for s in (live, plain):
                 threading.Thread(target=s.serve_forever, daemon=True).start()
 

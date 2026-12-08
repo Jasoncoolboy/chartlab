@@ -92,7 +92,7 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.11.0)
+## Workstation: a local TradingView-style desk (v0.12.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
@@ -107,9 +107,14 @@ with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_shortcut.
 - starts `serve --live` in a minimized window, "ChartLab live" (close it to stop ChartLab);
 - opens the page in Edge once it answers, or shows a popup with the reason.
 
-Log: `workspace/launcher.log`. Switches for tests: `-Port`, `-Workspace`, `-Answer Yes|No|Cancel`, `-NoBrowser`.
+While priceData is adding a symbol (or refreshing), the launcher does not offer the terminal: an **OK / Cancel** box says
+"keep the FTMO terminal closed until it finishes" (OK starts ChartLab without it, v0.12.0).
 
-A local server charts **any of priceData's 33 symbols on any timeframe on demand** (the 26 in the menu, or any typed one), and the page talks only to
+Log: `workspace/launcher.log`. Switches for tests: `-Port`, `-Workspace`, `-PriceData`, `-Answer Yes|No|OK|Cancel`,
+`-NoBrowser`.
+
+A local server charts **any symbol priceData holds on any timeframe on demand** (its 33, and every one it adds: the
+list is priceData's registry, `price_data/symbols.json`; the 26 timeframes in the menu, or any typed one), and the page talks only to
 it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
 are; the workstation can freeze a chart into one (**Export**). Plan, library benchmark and status:
 `docs/WORKSTATION_PLAN.md`.
@@ -134,6 +139,7 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
 | **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
 | **Watchlist** (v0.11.0) | your lists (`workspace/watchlists.json`), several of them, with sections; the first holds the 13 core symbols. **+** searches every symbol FTMO offers, grouped by FTMO's folders (the live layer's catalogue). ✕, Delete or right-click removes a row; drag to reorder; ↑ / ↓ walk the list and switch the chart. Last, change, change % and, in live mode, the spread in pips (display only). ● live, ○ not live, ⚠ not in priceData (no chart until priceData adds it: FTMO prices come from priceData only), ⊘ no longer listed by FTMO. **Live data only for what you look at**: the live layer syncs the active list + the open charts + the symbols with active alerts (it was every symbol); a symbol added is caught up with no missing minute. |
+| **Add to priceData** (v0.12.0) | a ⚠ row's card has **Add to priceData**: ChartLab asks priceData (`price_data/additions.py`) and priceData's own job (`scripts/add_symbol.py`) does the work: it waits until the FTMO terminal is closed (it never closes one), downloads the symbol from 2019, checks every bar (the same gates and cleaning as priceData's 33) and verifies it again in a second session. The row shows ⬇ and the step (queued, waiting for the FTMO terminal to close, downloading from 2019, checking every bar, ...); **Cancel** while it has not started; the reason when priceData refuses (FX, metals and USD index CFDs only) or a check fails. When it is built the row gets its chart, with no restart. While priceData works, the banner, the popup and the launcher say **keep the FTMO terminal closed until it finishes** and offer no button to open it; the live layer shows **PAUSED**. A new symbol's costs are prepared for review, not adopted: until a person adopts them, the position tool, practice trades and `/api/costs` say **no FTMO cost model yet** and quote no cost (priceData `docs/ADD_SYMBOL.md`). |
 | **Desk** (v0.10.0) | **timeframe box** (▾, or type a digit on a chart): `90`, `4h`, `2d`, `3w`, `3mn`, `1y`, MT5 names; recent custom ones kept; ☆ makes a timeframe a **favourite** on the top bar. **Symbol search** as you type (or type a letter on a chart). **Date range** in the status bar: 1D 5D 1M 3M 6M YTD 1Y 5Y All. **Countdown** to the bar's close under the last-price label of every live chart. **Data window** (side panel, Data): the bar and every indicator value under the crosshair. **Focus** (Shift+F or ⛶): only the charts; the top bar slides in from the top edge; Esc leaves; full screen only if Settings say so. |
 | **Export** | freezes the active chart (its view, its rectangles, horizontal lines and positions, the setup on show) into a static ChartLab page in `workspace/exports/`. |
 
@@ -145,8 +151,8 @@ line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical li
 
 API (JSON, times in UTC epoch seconds; HTTP/1.1 keep-alive): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1][&fmt=bin]`,
 `/api/range`, `/api/bins` (replay; `heads`: each bin's part before the window), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
-`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist; live: `bid`, `ask`, `sp`), `GET|PUT /api/watchlists` (a stale `base` gets 409), `GET /api/catalog` (FTMO's symbols + what priceData holds + what is live), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
-/api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
+`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist; live: `bid`, `ask`, `sp`), `GET|PUT /api/watchlists` (a stale `base` gets 409), `GET /api/catalog` (FTMO's symbols + what priceData holds + what is live + what priceData is adding), `GET /api/pricedata/additions` (priceData's requests, its job, the "keep the terminal closed" text), `POST /api/pricedata/add|cancel` (`{symbol}`; 400 with priceData's reason, 501 for a priceData without the add job), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
+/api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal; 409 while priceData needs it closed), `PUT|DELETE /api/alerts/<id>`, `GET /api/alerts/events?since`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
 revision it was loaded at): a stale one gets 409 with the saved drawings. `&fmt=bin` on `/api/bars`, `/api/range` and `/api/bins` answers in binary (`feeds.pack_binary`: a uint32 header length, a JSON header naming the arrays, then little-endian float64 arrays; `core.js decodeBin` reads it): the same numbers, about 15 times faster for 100,000 bars. Converted frames are cached in `workspace/cache/frames/` (checked against their source files on every use; delete the folder at any time). The workspace
 folder (`--workspace`, default `chartlab/workspace`) is git-ignored. Libraries: lightweight-charts 5.3.0 and
@@ -516,10 +522,18 @@ keeper, an end-to-end run through priceData's real `LiveSync` (a chart on a new 
 minute; control: without the ask it is never read), the API and the page in headless Edge (add, remove, drag, keys,
 lists, a failed save retried and re-sent after a reload).
 
-Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes] [watch]` prints the timings in `CHANGELOG.md`
-0.9.0, 0.10.0 and 0.11.0.
+`test_round5_add.py` (v0.12.0) checks adding a symbol through priceData on a scratch priceData root (its real package,
+a fake runner, never a terminal): requests, refusals with priceData's reason, cancel, the busy text from priceData's
+lock; the popup during a job (a note, never the question; the question after it; control: without a job it asks at
+once); the API (`/api/terminal/open` refused with 409 during a job); a cost-pending symbol listed without a restart,
+its geometry from the registry and no cost quoted; `pricedata.SYMBOLS` = the registry; the package never handed out
+half-loaded (control: the old look-up failed 8 of 8 rounds) and never under a scratch copy's name; the page in headless Edge (the card's button, ⬇ progress,
+the banner with no button, the row getting its chart, an FTMO-named row renamed to priceData's name).
 
-The whole suite (343 tests) takes about 5 minutes.
+Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add]` prints the timings in
+`CHANGELOG.md` 0.9.0 to 0.12.0.
+
+The whole suite (360 tests) takes about 6 minutes.
 
 ## Documentation
 

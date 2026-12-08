@@ -685,9 +685,12 @@ class AlertEngine:
         ev = None
         if state == "down" and h["reported"] != "down" and now - h["since"] >= HEALTH_GRACE_S:
             h["reported"] = "down"
+            # "paused": a priceData job runs its own MT5 sessions and its why says to keep the terminal CLOSED
+            paused = st.get("state") == "paused"
             ev = ("ChartLab: live feed DOWN", f"The FTMO terminal feed is {st.get('state')}: {st.get('why')}. "
-                  + ("Open the FTMO terminal again; ChartLab carries on by itself. " if st.get("terminal_open") is False
-                     else "")
+                  + ("ChartLab carries on by itself when you open the terminal after that. " if paused
+                     else "Open the FTMO terminal again; ChartLab carries on by itself. "
+                     if st.get("terminal_open") is False else "")
                   + "Alerts fire again when it is back (the missed minutes are caught up and checked; a touch made "
                     "meanwhile is reported, marked LATE).")
         elif state == "ok" and h["reported"] == "down":

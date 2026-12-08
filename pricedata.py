@@ -40,7 +40,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -48,8 +50,50 @@ import pandas as pd
 from . import chart, export, sources, timeframes
 
 DEFAULT_ROOT = Path(os.environ.get("PRICEDATA_ROOT", r"C:\personalCode\tradingProjects\priceData"))
-SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "NZDUSD",
-           "XAUUSD", "XAGUSD", "BTCUSD")
+_PACKAGE_LOCK = threading.RLock()       # package(): one look-up / load at a time (a half-loaded module is never handed out)
+_PACKAGES: dict = {}                    # root as given -> its loaded package (the fast path)
+LEGACY_SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "NZDUSD",
+                  "XAUUSD", "XAGUSD", "BTCUSD")         # what ChartLab started with (no priceData on this PC)
+
+
+class _RegistrySymbols(Sequence):
+    """``SYMBOLS``: every symbol priceData holds, in its registry's order (priceData ``price_data/symbols.json`` at
+    ``DEFAULT_ROOT``, read through its own ``registry`` module; round 5 Phase 5). It follows the file (one stat per
+    use), so a symbol priceData's add job adds is listed without a restart. An older priceData without the registry:
+    its manifest's list; no priceData at all: ``LEGACY_SYMBOLS``. The module is looked up once (``parquet_path`` asks
+    up to 8 times per frame load); after that a use costs one stat."""
+
+    _reg, _looked = None, False
+
+    def _names(self) -> tuple:
+        if not self._looked:
+            self._looked = True
+            try:
+                self._reg = registry_module(DEFAULT_ROOT)
+            except Exception:                              # noqa: BLE001 - no priceData package on this PC
+                self._reg = None
+        if self._reg is not None:
+            self._reg.refresh()
+            return tuple(self._reg.SYMBOLS)
+        return symbols(DEFAULT_ROOT) or LEGACY_SYMBOLS
+
+    def __getitem__(self, i):
+        return self._names()[i]
+
+    def __len__(self) -> int:
+        return len(self._names())
+
+    def __contains__(self, name) -> bool:
+        return name in self._names()
+
+    def __iter__(self):
+        return iter(self._names())
+
+    def __repr__(self) -> str:
+        return f"SYMBOLS{self._names()!r}"
+
+
+SYMBOLS = _RegistrySymbols()
 TIMEFRAMES = ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN")
 SOURCE = "ftmo"
 EXCHANGE = sources.SOURCES[SOURCE]["label"]
@@ -104,7 +148,8 @@ def symbols(root: str | Path | None = None, *, fresh: bool = False) -> tuple:
     Kept per (path, mtime, size) of the manifest: checking a symbol name happens several times per frame load (8 x
     per built timeframe) and parsing the 523 KB manifest costs ~4 ms each time (measured 2026-12-07, round 5). Only a
     MISS can be stale (a symbol added within one clock tick of the last read), so ``parquet_path`` re-reads the file
-    on a miss (``fresh=True``) before refusing a name; a hit is never wrong, as priceData never drops a symbol.
+    on a miss (``fresh=True``) before refusing a name. priceData drops a symbol only when its add job rolls one back
+    (round 5 Phase 5), and that rewrites the manifest (a new stamp).
     """
     path = Path(root or DEFAULT_ROOT) / "data" / "clean" / "manifest.json"
     try:
@@ -158,37 +203,132 @@ def package(root: str | Path | None = None):
 
     FTMO costs come from there and nowhere else (``docs/COSTS.md`` in priceData):
     ChartLab keeps no copy of a cost number.
+
+    Only the real priceData (``DEFAULT_ROOT``) is loaded under the name ``price_data``, so ChartLab and priceData's own
+    ``import price_data`` share one module; any other root (a test's scratch copy) gets a name of its own. Before
+    2026-12-08 the FIRST root loaded took the name: a scratch copy then shadowed the real package for the rest of the
+    process, and once its folder was deleted priceData's registry could not find its ``symbols.json``.
     """
     import importlib.util
     import sys
-    base = Path(root or DEFAULT_ROOT).resolve()
-    init = base / "price_data" / "__init__.py"
-    for name in ("price_data", f"_chartlab_price_data_{abs(hash(str(base)))}"):
-        mod = sys.modules.get(name)
-        if mod is not None and Path(mod.__file__).resolve() == init:
-            return mod
-    if not init.exists():
-        raise ImportError(f"priceData's package is not at {init}: FTMO costs come from priceData only "
-                          "(set PRICEDATA_ROOT, or pass every cost explicitly)")
-    name = "price_data" if "price_data" not in sys.modules else f"_chartlab_price_data_{abs(hash(str(base)))}"
-    spec = importlib.util.spec_from_file_location(name, init, submodule_search_locations=[str(init.parent)])
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
+    key = str(root or DEFAULT_ROOT)
+    mod = _PACKAGES.get(key)
+    if mod is not None and sys.modules.get(mod.__name__) is mod:     # loaded: no lock, no path resolution
+        return mod
+    # The module sits in sys.modules BEFORE its code has run; the server's threads ask at once, and one was handed
+    # the half-loaded package ("no attribute 'COST_MODELS'", 2026-12-08): the whole look-up and load hold one lock.
+    with _PACKAGE_LOCK:
+        base = Path(key).resolve()
+        init = base / "price_data" / "__init__.py"
+        for name in ("price_data", f"_chartlab_price_data_{abs(hash(str(base)))}"):
+            mod = sys.modules.get(name)
+            if (mod is not None and getattr(mod, "__file__", None) and Path(mod.__file__).resolve() == init
+                    and not getattr(getattr(mod, "__spec__", None), "_initializing", False)):
+                _PACKAGES[key] = mod
+                return mod
+        if not init.exists():
+            raise ImportError(f"priceData's package is not at {init}: FTMO costs come from priceData only "
+                              "(set PRICEDATA_ROOT, or pass every cost explicitly)")
+        real = os.path.normcase(str(base)) == os.path.normcase(str(Path(DEFAULT_ROOT).resolve()))
+        name = ("price_data" if real and "price_data" not in sys.modules       # the docstring: never a scratch copy
+                else f"_chartlab_price_data_{abs(hash(str(base)))}")
+        spec = importlib.util.spec_from_file_location(name, init, submodule_search_locations=[str(init.parent)])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(name, None)
+            raise
+        _PACKAGES[key] = mod
+        return mod
+
+
+class CostsPending(ValueError):
+    """priceData holds the symbol (its add job added it) but has no FTMO cost model for it yet: the costs the job
+    PREPARED wait for review and adoption into ``COST_MODELS`` (priceData ``docs/COSTS.md``). Quote no cost."""
+
+
+def _submodule(root, name: str):
+    import importlib
     try:
-        spec.loader.exec_module(mod)
-    except Exception:
-        sys.modules.pop(name, None)
-        raise
-    return mod
+        return importlib.import_module(package(root).__name__ + "." + name)
+    except ModuleNotFoundError:
+        return None                                      # an older priceData (before 2026-12-08)
+
+
+def registry_module(root: str | Path | None = None):
+    """priceData's symbol registry (``price_data/registry.py``: ``symbols.json``), or None for an older priceData."""
+    return _submodule(root, "registry")
+
+
+def additions_module(root: str | Path | None = None):
+    """priceData's add-symbol requests (``price_data/additions.py``), or None for an older priceData."""
+    return _submodule(root, "additions")
+
+
+def jobs_module(root: str | Path | None = None):
+    """priceData's maintenance lock (``price_data/jobs.py``), or None for an older priceData."""
+    return _submodule(root, "jobs")
+
+
+def broker_names(root: str | Path | None = None) -> dict:
+    """priceData name -> FTMO name for every symbol priceData holds (``US30`` -> ``US30.cash``): its registry, or the
+    package's ``BROKER_SYMBOL`` for an older priceData."""
+    reg = registry_module(root)
+    if reg is not None:
+        reg.refresh()
+        return {s: (reg.ENTRIES.get(s) or {}).get("broker", s) for s in reg.SYMBOLS}
+    pkg = package(root)
+    return {s: pkg.BROKER_SYMBOL.get(s, s) for s in getattr(pkg, "SYMBOLS", ())}
+
+
+def costs_pending(symbol: str, root: str | Path | None = None) -> bool:
+    """True for a symbol priceData's add job added whose FTMO costs are not adopted yet."""
+    reg = registry_module(root)
+    if reg is None:
+        return False
+    reg.refresh()                                        # one stat; another process (the job) writes the file
+    return bool(reg.costs_pending(symbol.upper()))
 
 
 def cost_model(symbol: str, root: str | Path | None = None) -> dict:
-    """A copy of priceData's ``COST_MODELS[symbol]`` - the one FTMO cost source."""
+    """A copy of priceData's ``COST_MODELS[symbol]`` - the one FTMO cost source. ``CostsPending`` for a symbol whose
+    costs priceData has prepared but not adopted."""
     models = package(root).COST_MODELS
     sym = symbol.upper()
     if sym not in models:
+        if costs_pending(sym, root):
+            e = registry_module(root).entry(sym) or {}
+            prep = (e.get("costs") or {}).get("prepared")
+            raise CostsPending(f"no FTMO cost model yet for {sym}: priceData added it on "
+                               f"{str(e.get('added') or '?')[:10]}" + (f"; its costs are prepared in {prep}" if prep
+                                                                       else "; its cost probe has not run")
+                               + " and wait for review (priceData docs/COSTS.md)")
         raise ValueError(f"priceData has no cost model for {sym!r}; it has {', '.join(models)}")
     return dict(models[sym])
+
+
+def geometry(symbol: str, root: str | Path | None = None) -> dict:
+    """``{digits, point, pip, contract, costs_pending}`` of a priceData symbol: from its cost model, or - for a symbol
+    whose costs wait for review - from the spec priceData probed when it added it (registry ``spec``). The price
+    geometry is a fact of the instrument; only the COSTS wait for the review."""
+    import math
+    sym = symbol.upper()
+    models = package(root).COST_MODELS
+    if sym in models:
+        m = models[sym]
+        point = m.get("point")
+        return {"digits": int(round(-math.log10(point))) if point else None, "point": point, "pip": m.get("pip"),
+                "contract": m.get("contract"), "costs_pending": False}
+    reg = registry_module(root)
+    spec = None
+    if reg is not None:
+        reg.refresh()
+        spec = reg.spec_of(sym)
+    if not spec:
+        return {"digits": None, "point": None, "pip": None, "contract": None, "costs_pending": False}
+    return {**spec, "costs_pending": bool(reg.costs_pending(sym))}
 
 
 def server_to_utc(t) -> pd.Timestamp:

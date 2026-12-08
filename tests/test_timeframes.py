@@ -378,7 +378,7 @@ class BarEndParityTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_DATA, "needs priceData's clean EURUSD")
 class LiveTimeframesTest(unittest.TestCase):
-    """The live splice of test_live_feed (real EURUSD, cut ~4.5 days before its end, the rest live) on custom TFs."""
+    """The live splice of test_live_feed (real EURUSD, cut at a Friday close, the rest live) on custom TFs."""
 
     @classmethod
     def setUpClass(cls):

@@ -536,6 +536,10 @@ pull request per phase, stacked; each version below is one phase.
 | 2 speed | 0.9.0 | `round5-phase2` | done, PR #8 |
 | 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
 | 4 watchlist + live set | 0.11.0 | `round5-phase4` | done, PR #10 (priceData PR #3) |
+| 5 add a symbol through priceData | 0.12.0 | `round5-phase5` | done, PR #11 (priceData PR #4); no real addition run yet |
+
+PRs #7 to #10 (and priceData #3) were merged into `main` / `master` on 2026-12-07; each phase from 5 on branches from
+`main` once the previous one is merged.
 
 Versions: each phase is its own pull request, so each gets its own minor version (§5's column was written before
 that): Phase 4 = 0.11.0, 5 = 0.12.0, 6 = 0.13.0, 7 = 0.14.0.
@@ -601,3 +605,35 @@ P-2 to P-4 (adding a symbol to priceData) are Phase 5. Differences:
 | the catalogue view at FTMO's size (1,200 symbols) | 3.2 ms |
 | the keeper's check when nothing changes (every 2 s) | 0.04 ms |
 | `quotes()` for the 13 of the default list / for all 33 (the old watchlist), warm | 0.6 / 2.0 ms |
+
+### Phase 5: adding a symbol through priceData (v0.12.0)
+
+Built as planned in §4.1 (P-2 registry, P-3 job, P-4 costs, and the ChartLab side), with these differences:
+- the job's priceData side is larger than §4.1's list: the dump goes into a STAGING root and is promoted only when every
+  gate has passed (§4.1 step 3 "register" moved after the gates); the second session runs `update_data.py --symbols`
+  inside the job's lock; a failure after the promotion rolls everything back (priceData `docs/ADD_SYMBOL.md`);
+- one maintenance lock (priceData `price_data/jobs.py`) for the add job and `update_data.py`: the 06:30 refresh waits
+  up to 90 minutes for an addition; the live layer PAUSES while a job runs (it saw the job's own terminal sessions
+  and flipped `terminal_open`), and ChartLab shows the job's text;
+- the card says "about 20 min" (`additions.ABOUT_MIN`), not §4.1's "about 8 min": two terminal sessions and two
+  probes. A guess until the first real run;
+- the classes the job adds by itself: fx (Forex / Exotics), metal, index_us (USD index CFDs), each only with its
+  reference's sessions; crypto and the German index are refused with the reason (by hand, README);
+- found on the way and fixed: `pricedata.package()` could hand a server thread the half-loaded package (control: the
+  old look-up failed 8 of 8 rounds of an 8-thread race) and let a test's scratch copy take the real package's name
+  (only `DEFAULT_ROOT` takes it now); the alerts' feed-down message asked to open the terminal during a job; two
+  splice tests depended on the weekday of priceData's data end (the cut is now a Friday close).
+
+Not run: a REAL addition. It needs the owner present with the FTMO terminal closed (§6); its timings go here then.
+
+| measured on this PC, 2026-12-08 (`python tests/bench_round5.py add`) | time |
+|---|---|
+| `Additions.summary`, fresh (2 requests, the lock, the MT5 process list; every 3-5 s only while a request is active or the terminal is closed) | 16 ms |
+| ... the MT5 process list alone (EnumProcesses; a Toolhelp snapshot measured the same) | 6.9 ms |
+| `Additions.summary` / `busy_text`, cached 1 s | 0.001 / 0.002 ms |
+| `jobs.current_job` (the paused live layer's look) | 0.25 ms |
+| the catalogue view, 1,200 symbols, with the name map and the requests (Phase 4: 3.2 ms) | 3.9 ms |
+| `registry.refresh`, nothing changed / `'EURSEK' in pricedata.SYMBOLS` | 0.025 / 0.035 ms |
+| `pricedata.package()`, loaded | 0.001 ms |
+| `feed.symbols()`, first / again (the manifest unchanged) | 120 / 0.05 ms |
+| priceData's suite (138 tests, with the job end to end on a fake terminal) | 4 min 54 s |

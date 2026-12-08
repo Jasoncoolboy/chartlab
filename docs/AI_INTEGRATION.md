@@ -138,7 +138,9 @@ timeframe you want the switcher to offer; the viewer opens on `defaultTimeframe`
 Two sources feed this research. **FTMO** bars — and FTMO costs — come from `C:\personalCode\tradingProjects\priceData`
 only (native, BID, checked against M1 by default — `bars="m1"` builds them from M1; costs via
 `pricedata.cost_model(symbol)` = its `COST_MODELS`); **Dukascopy** bars are UTC and are a cross-check,
-never the FTMO data. ChartLab keeps everything **UTC internally** —
+never the FTMO data. The symbols are priceData's registry (`pricedata.SYMBOLS`, `price_data/symbols.json`, v0.12.0):
+a symbol priceData's add job added has bars at once but NO cost model until a person adopts its prepared costs, so
+`pricedata.cost_model` raises `pricedata.CostsPending` for it: quote no cost or R for it until then. ChartLab keeps everything **UTC internally** —
 session timings are UTC based — and *displays* Malaysian time (UTC+8) by default with a
 MYT / UTC switch in the page. The data is never shifted.
 
