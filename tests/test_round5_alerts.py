@@ -23,6 +23,7 @@ No test sends a real message: every channel points at a local fake endpoint.
 """
 from __future__ import annotations
 
+import gc
 import importlib.util
 import json
 import random
@@ -35,6 +36,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import warnings
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1094,6 +1096,23 @@ class TestDelivery(unittest.TestCase):
         self.eng._dispatch(ev)
         return ev
 
+    def test_a_refused_send_closes_its_response_at_once(self):
+        """Telegram, its chat list and a webhook refused with an HTTP error close the response where they catch it.
+        Before 2026-12-09 it waited for the garbage collector: a ResourceWarning per refused message."""
+        tg = {"token": "123:TEST-TOKEN-xyz", "chat_id": "1", "api_base": self.fake.url}
+        sends = {"telegram (500)": lambda: alerts.send_telegram(tg, "x", timeout=5),
+                 "the chat list (GET refused: 501)": lambda: alerts.telegram_chats(tg),
+                 "webhook (500)": lambda: alerts.send_webhook({"url": self.fake.url + "/hook"}, "x", {}, timeout=5)}
+        for name, send in sends.items():
+            self.fake.fail = 1
+            with self.subTest(name), warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                with self.assertRaises(alerts.SendError):
+                    send()
+                gc.collect()
+                self.assertEqual([str(w.message) for w in seen if issubclass(w.category, ResourceWarning)], [])
+        self.fake.fail = 0
+
     def test_outbox_backs_off_survives_a_restart_and_gives_up(self):
         clock = [1000.0]
         alerts._now = lambda: clock[0]
@@ -1210,7 +1229,8 @@ class TestServerRoutes(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def test_routes(self):
         st, meta = self.call("GET", "/api/alerts/meta")

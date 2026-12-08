@@ -317,7 +317,8 @@ class ApiTest(unittest.TestCase):
             with urllib.request.urlopen(req) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def test_watchlists_round_trip_conflict_and_refusal(self):
         st, j = self.call("/api/watchlists")

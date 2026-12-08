@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
+Round 5, Phase 7: where a system puts its setups (plan §4.6, request 12). Owner, 2026-12-09: "yes start phase 7". The guideline is `docs/SETUPS_GUIDE.md`; the global notes, `docs/AI_INTEGRATION.md` and engulfingCore's `CLAUDE.md` point to it. Data integrity: `tests/test_round5_setups.py`. Bare FTMO times reach the page as an independent New-York-time + 7 h reference gives them across both 2026 DST switches; a refused row writes nothing; a reader never sees half a file.
+
+| measured on this PC, 2026-12-09 (`python tests/bench_round5.py setups`, real EURUSD M15 bars) | time |
+|---|---|
+| publish 5,000 rows with UTC epochs (every check, then the atomic write) | 145 ms |
+| publish 5,000 rows with FTMO server-time strings (10.9 s before the scalar path) | 190 ms |
+| the inbox listing, 201 files, cold (every file read once) | 115 ms |
+| the inbox listing, a poll (cached: one stat per file) | 16 ms |
+| `GET /api/setups` (201 files, cached) | 28 ms |
+| `GET` one 5,000-row file, UTC / FTMO clock (parse + JSON) | 127 / 152 ms |
+| the page: the 5,000-row list painted (the first 200 rows drawn; 718 ms when every row was drawn) | 52 ms |
+| the page: a filter, 2,500 of 5,000 rows / 1,667 of 5,000 | 34 / 53 ms |
+| the page: the next 200 rows, scrolled to | 68 ms |
+| the page: a mark set (the row redrawn; the save runs after) | 49 ms |
+| ChartLab's whole suite (420 tests, the page tests in headless Edge included) | 8 min 4 s |
+
+### Added
+
+- **`setups_io.publish(system, study, rows, clock=, symbol=, timeframe=, meta=)`**: one file per study run, `workspace/setups/<system>/<YYYY-MM-DD>_<study>.json` (the Malaysian day of `meta.generated_at`), with `meta` (`system`, `study`, `generated_at` UTC, `commit`, `data_end`, `notes`). The rows get the page's own checks, on the very text that is written; a fault refuses the whole file, names the row and its id, and writes nothing. numpy / pandas values (Timestamp, `datetime64`, NaN) are converted. The write is atomic (a temp file in the folder, then one rename). `setups_io.check(...)` checks without writing.
+- **`python run.py publish-setups`**, the CLI twin: a rows list or a whole document; the flags name the run.
+- **The Setups tab** (`assets/workstation/setups.js`, moved out of `app.js` like `alerts.js`): systems, then studies (newest date first), then symbol chips with counts; filters by side, result (win, loss, flat, no result), review mark and date (the day on screen); "N shown of M"; ↑ / ↓ with the list focused and `[` / `]` step through what is shown, and the chart goes to each setup's symbol and timeframe. The listing's `stamp` is polled (3 s while the tab is open, 15 s otherwise, nothing while the page is hidden): a new file appears without a reload, and a rewritten open file is read again in place (the current setup, the filters and the chart's view kept; the setup redrawn from the new file). A file removed from the inbox says so. 200 rows are drawn at a time, more as the list scrolls.
+- **Review marks and notes** (✓ good, ✗ bad, ? unsure, and a note per setup) in `<file>.review.json` beside the file, with a revision: `GET|PUT /api/setup-review?name=`; a stale `base` gets 409 and the saved review, the page puts its own edits on top and saves again (both windows' marks kept). A re-run of the study keeps the review (marks follow the ids). A failed save is tried again every 5 s, and closing the tab before then asks first.
+- `GET /api/setups` lists `<system>/<date>_<study>` files with their system, study, date, count, symbols, timeframe, clock and meta (or the error of a damaged file); old flat files are still listed. Cached per file by (mtime, size): a poll reads no file. `GET /api/setups/<system>/<name>` adds `review`, `meta`, `mtime`.
+- `tests/test_round5_setups.py` (17 tests) and `python tests/bench_round5.py setups`.
+
+### Changed
+
+- A setups name that would leave the inbox (`..`, three parts, `x.review`) is refused with 400; so are Windows device names (`CON`, `NUL`, ...) and names ending in a dot.
+- **`sources.to_utc_epoch` reads the common inputs without pandas** (a bare ISO string, a naive datetime or Timestamp, an epoch number): 5,000 FTMO server-time strings take 18 ms (2,700 before); publishing 5,000 FTMO-clock setup rows 190 ms (10.9 s), its `GET` 152 ms. Every page and `rows` call that converts trades or zones gains the same. Anything else goes through pandas as before. `tests/test_sources.py` proves it equal to `ftmo_server_to_utc` on every 15-minute label 2019-2027 and every minute of the four days around each switch, and to the pandas path on every input form and clock; a planted one-hour error in the spring switch is caught.
+- `tests/test_round5_add.py`: its scratch priceData root leaves out the symbols the tests add by hand. The owner's first real addition (US100, 2026-12-09; priceData `docs/ADD_SYMBOL.md`) made "priceData lacks US100" false.
+
+### Found on the way
+
+- The first version drew every row of a file: 718 ms to paint 5,000 rows, 342 ms per filter. Now 200 rows at a time (51 ms, 36 ms); one click handler for the whole list instead of one per row.
+- A review save that failed (server stopped) would have been retried at once, in a loop: now every 5 s, one message (a page test counts the requests).
+- The screenshots at the side panel's own width (260 px) showed the date and time split over two lines and filter labels cut; rows are now two lines with long labels cut with an ellipsis, and a long name never widens the panel.
+- The benchmark had timed only UTC epochs, so the FTMO case (the common one) went unmeasured: 10.9 s to publish 5,000 rows. It is in `bench_round5.py setups` now, with a check that both files reach the page as the same UTC instants.
+- A review pass before the PR: an open trade's pandas `NaT` was written as the text "NaT" and refused (now null, like `pd.NA`); a non-numeric review `base` gave a 500 (now 400); two threads publishing one study shared a temp-file name (now one per thread, tested with 2 x 25 publishes at once); a damaged rewrite of the open file was read again at every poll with a message each time. Now a 4xx (the file itself) is read once per version, and a failure that may pass (no answer, a 5xx) is tried once more 15 s later; the page test fails on the old rule.
+- The suite printed 20 `ResourceWarning`s ("Implicitly cleaning up <HTTPError ...>"). Four test helpers did not close an HTTP error, and neither did the alert engine: a refused delivery (Telegram, its chat list, a webhook) left its response open until the garbage collector. `alerts.py` closes it where it is caught now; `TestDelivery.test_a_refused_send_closes_its_response_at_once` fails on the old code.
+
 ## [0.13.0] - 2026-12-09
 
 Round 5, Phase 6: alerts (plan §4.4 A to C, request 10). Owner, 2026-12-08: "continue next phase". The server still

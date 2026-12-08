@@ -647,10 +647,11 @@ def send_telegram(cfg: dict, text: str, timeout: float = 15.0) -> str:
         body = json.loads(raw.decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         detail = ""
-        try:
-            detail = json.loads(exc.read().decode("utf-8")).get("description", "")
-        except Exception:                                        # noqa: BLE001
-            pass
+        with exc:                                                # its response closed now, not by the garbage collector
+            try:
+                detail = json.loads(exc.read().decode("utf-8")).get("description", "")
+            except Exception:                                    # noqa: BLE001
+                pass
         raise SendError(_redact(f"Telegram HTTP {exc.code} {detail}".strip(), token)) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise SendError(_redact(f"Telegram: {exc}", token)) from None
@@ -669,6 +670,8 @@ def telegram_chats(cfg: dict) -> list:
         with urllib.request.urlopen(f"{base}/bot{token}/getUpdates", timeout=15) as r:   # noqa: S310
             body = json.loads(r.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):             # a 401 for a wrong token: its response closed now
+            exc.close()
         raise SendError(_redact(f"Telegram: {exc}", token)) from None
     if not body.get("ok"):
         raise SendError(_redact(f"Telegram: {body.get('description') or body}", token))
@@ -737,6 +740,7 @@ def send_webhook(cfg: dict, text: str, payload: dict, timeout: float = 15.0) -> 
     try:
         _post(url, body, headers, timeout)
     except urllib.error.HTTPError as exc:
+        exc.close()                                              # its response closed now, not by the garbage collector
         raise SendError(f"webhook HTTP {exc.code}") from None
     except (urllib.error.URLError, OSError) as exc:
         raise SendError(f"webhook: {exc}") from None

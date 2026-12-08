@@ -221,7 +221,8 @@ class TestEngineOnRealBars(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def make(self, **body):
         body.setdefault("symbol", "EURUSD")
@@ -387,7 +388,8 @@ class TestSenders(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def test_telegram_config_is_masked_and_a_fired_alert_reaches_the_bot(self):
         token = "123456:SECRET-TOKEN-abcdefgh"

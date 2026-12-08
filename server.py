@@ -20,8 +20,13 @@ API (every time is UTC epoch seconds)::
     GET  /api/drawings/{SYMBOL}     PUT same         the drawings saved for a symbol (JSON, times in UTC) and their
                                                      revision; a PUT with a stale `base` revision gets 409 + theirs
     GET  /api/layout                PUT same         the saved workstation layout
-    GET  /api/setups                                 setup files in workspace/setups
-    GET  /api/setups/{name}                          one file, rows normalised to UTC (setups.setups_from_rows)
+    GET  /api/setups                                 the setups inbox (setups_io.Inbox): workspace/setups/<system>/
+                                                     <date>_<study>.json and the old flat files, each with its rows
+                                                     per symbol and meta; `stamp` changes when any file does
+    GET  /api/setups/{name}, /api/setups/{system}/{name}    one file, rows normalised to UTC (setups.setups_from_rows),
+                                                     with its meta and its review
+    GET  /api/setup-review?name=    PUT same         review marks / notes beside the file (<file>.review.json); a PUT
+                                                     with a stale `base` revision gets 409 + the saved review
     POST /api/setups/parse                           {clock, symbol, timeframe, rows} -> the same, for pasted rows
     POST /api/export                                 {symbol, timeframes, from, to, zones, trades, title} -> static page
     GET  /exports/{name}.html                        an exported page
@@ -79,7 +84,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, adding, alerts, chart, feeds, pricedata, setups, sources, terminal, watchlists
+from . import __version__, adding, alerts, chart, feeds, pricedata, setups, setups_io, sources, terminal, watchlists
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -274,6 +279,14 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                  liveset: "watchlists.LiveSetKeeper" = None):
     catalog = CatalogReader(feed.root)
     drawings_of = lambda sym: ws.drawings(sym)[0]                       # noqa: E731 - an alert on a drawing
+    inbox = setups_io.Inbox(ws.path)                                    # the setups systems publish (Phase 7)
+
+    def setup_name(rel: str) -> str:
+        try:
+            inbox.resolve(rel)
+        except setups_io.PublishError as exc:
+            raise HttpError(400, str(exc)) from None
+        return rel
 
     class Handler(BaseHTTPRequestHandler):
         server_version = f"ChartLab/{__version__}"
@@ -462,18 +475,37 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if path == "/api/layout":
                     return self._json({"layout": ws.read_json(ws.path / "layout.json", None)})
                 if path == "/api/setups":
-                    files = sorted(p.stem for p in (ws.path / "setups").glob("*.json") if NAME.match(p.stem))
-                    return self._json({"files": files, "folder": str(ws.path / "setups")})
-                if path.startswith("/api/setups/"):
-                    name = path.rsplit("/", 1)[1]
-                    p = ws.file("setups", name, ".json")
-                    if not p.exists():
-                        raise HttpError(404, f"no setups file {name!r} in {ws.path / 'setups'}")
+                    return self._json(inbox.listing())
+                if path == "/api/setup-review":
+                    name = setup_name(_str(q, "name", ""))
                     try:
-                        doc = json.loads(p.read_text(encoding="utf-8"))
-                    except json.JSONDecodeError as exc:
-                        raise HttpError(400, f"{p.name} is not JSON: {exc}") from None
-                    return self._json(parse_setups(doc, clock=_str(q, "clock"), name=name))
+                        return self._json(inbox.review(name))
+                    except setups_io.PublishError as exc:
+                        raise HttpError(400, str(exc)) from None
+                if path.startswith("/api/setups/"):
+                    name = setup_name(path[len("/api/setups/"):])
+                    p = inbox.resolve(name)
+                    if not p.exists():
+                        raise HttpError(404, f"no setups file {name!r} in {inbox.root}")
+                    for attempt in range(4):             # a system's rename can make an open fail for an instant
+                        try:
+                            st, doc = p.stat(), json.loads(p.read_text(encoding="utf-8"))
+                            break
+                        except json.JSONDecodeError as exc:
+                            raise HttpError(400, f"{p.name} is not JSON: {exc}") from None
+                        except PermissionError:
+                            if attempt == 3:
+                                raise
+                            time.sleep(0.05)
+                    out = parse_setups(doc, clock=_str(q, "clock"), name=name)
+                    try:
+                        review = inbox.review(name)
+                    except setups_io.PublishError as exc:
+                        review = {"marks": {}, "notes": {}, "rev": 0, "error": str(exc)}
+                    out.update(setups_io.split_name(name), mtime=st.st_mtime, size=st.st_size, review=review,
+                               meta=doc.get("meta") if isinstance(doc, dict) and isinstance(doc.get("meta"), dict)
+                               else {})
+                    return self._json(out)
                 raise HttpError(404, "not found")
             except Exception as exc:                     # noqa: BLE001 - every error goes back as JSON
                 return self._fail(exc)
@@ -485,8 +517,21 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
             try:
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
-                path = urlsplit(self.path).path
+                url = urlsplit(self.path)
+                path = url.path
                 body = self._body()
+                if path == "/api/setup-review":
+                    name = setup_name(_str(parse_qs(url.query), "name", ""))
+                    try:
+                        ok, doc = inbox.put_review(name, body)
+                    except FileNotFoundError:
+                        raise HttpError(404, f"no setups file {name!r}") from None
+                    except setups_io.PublishError as exc:
+                        raise HttpError(400, str(exc)) from None
+                    if not ok:
+                        return self._json({"error": "the review changed elsewhere since this page loaded it",
+                                           "conflict": True, **doc}, 409)
+                    return self._json(doc)
                 if path.startswith("/api/drawings/"):
                     sym = feed.symbol_info(path.rsplit("/", 1)[1])["symbol"]
                     drawings = body.get("drawings") if isinstance(body, dict) else body

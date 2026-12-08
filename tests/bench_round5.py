@@ -1,6 +1,6 @@
 """Round 5 speed benchmark (docs/ROUND5_PLAN.md §3.2, §10): the same measurements before and after Phase 2.
 
-    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [alerts] [--json out.json]
+    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [alerts] [setups] [--json out.json]
 
 server: priceData feed and HTTP; node: core.js indicators on 100,000 bars; page: the chart's live and replay updates in
 headless Edge. Real priceData bars, a temp workspace, a free port (never the owner's). Not a unit test: numbers vary by
@@ -344,6 +344,98 @@ console.log(JSON.stringify(out));
 """
 
 
+def bench_setups():
+    """Round 5 Phase 7: the setups inbox. Publishing 5,000 rows (every check, then the atomic write), with UTC epochs
+    and with FTMO server-time strings (what FTMO systems write: before the scalar path of 2026-12-09 this took 10.9 s);
+    the listing of 201 files cold (each file read once) and cached (a poll: one stat per file); a 5,000-row file
+    through the server, both clocks; the page in headless Edge: the 5,000-row list painted (200 rows at a time),
+    filtered, the next page and a mark set."""
+    print("setups (Phase 7)")
+    import pandas as pd
+    from chartlab import setups_io, sources
+    fd = feeds.PriceDataFeed()
+    fr = fd.frame("EURUSD", "M15")
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_su_"))
+    rows = []
+    for i in range(5000):
+        k = len(fr.t) - 6000 + i
+        e, side = float(fr.c[k]), ("long" if i % 2 else "short")
+        sg = 1 if side == "long" else -1
+        rows.append({"id": f"b{i:05d}", "dir": side, "entry_time": int(fr.t[k]) + 60, "entry_price": round(e, 5),
+                     "stop": round(e - sg * 0.002, 5), "target": round(e + sg * 0.004, 5),
+                     "exit_time": int(fr.t[k + 3]), "exit_price": round(e + sg * 0.004 * (i % 3 - 1), 5),
+                     "net": [2.0, -1.0, 0.0][i % 3], "net_unit": "R", "label": f"bench {i}"})
+    kw = dict(clock="utc", symbol="EURUSD", timeframe="M15", workspace=tmp)
+    srv_wall = sources.utc_to_ftmo_server(pd.to_datetime([r[k] for r in rows for k in ("entry_time", "exit_time")],
+                                                          unit="s")).strftime("%Y-%m-%d %H:%M:%S")
+    rows_ftmo = [dict(r, entry_time=srv_wall[2 * i], exit_time=srv_wall[2 * i + 1]) for i, r in enumerate(rows)]
+    srv = None
+    try:
+        put("publish 5,000 rows (checks + atomic write)",
+            med(lambda: setups_io.publish("bench", "big", rows, date="2026-12-09", **kw), 3))
+        put("publish 5,000 rows, FTMO server-time strings (clock ftmo)",
+            med(lambda: setups_io.publish("bench", "bigftmo", rows_ftmo, date="2026-12-09",
+                                          **dict(kw, clock="ftmo")), 3))
+        for i in range(200):
+            setups_io.publish(f"sys{i % 4}", f"study{i:03d}", rows[i:i + 50], date=f"2026-11-{1 + i % 28:02d}", **kw)
+        put("inbox listing, 201 files, cold (every file read)", med(lambda: setups_io.Inbox(tmp).listing(), 3))
+        box = setups_io.Inbox(tmp)
+        box.listing()
+        put("inbox listing, 201 files, a poll (cached, one stat each)", med(box.listing, 9))
+        srv = server.make_server(0, workspace=tmp, alert_engine=False, feed=fd)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}/"
+
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=60) as r:
+                return r.read()
+        put("GET /api/setups (201 files, cached)", med(lambda: get("api/setups"), 9))
+        put("GET one 5,000-row file (parse + JSON)", med(lambda: get("api/setups/bench/2026-12-09_big"), 5))
+        put("GET one 5,000-row FTMO-clock file (parse + JSON)", med(lambda: get("api/setups/bench/2026-12-09_bigftmo"), 5))
+        a = json.loads(get("api/setups/bench/2026-12-09_big"))["setups"]
+        b = json.loads(get("api/setups/bench/2026-12-09_bigftmo"))["setups"]
+        assert [(x["entry_time"], x["exit_time"]) for x in a] == [(x["entry_time"], x["exit_time"]) for x in b], \
+            "the FTMO strings must reach the page as the same UTC instants"
+        from test_live_feed import HAVE_BROWSER
+        if not HAVE_BROWSER:
+            print("  (no browser)")
+            return
+        from cdp import Browser
+        with Browser(width=1500, height=900, timeout=120) as b:
+            b.goto(base + "?win=benchsu&symbol=EURUSD&tf=M15&setups=bench/2026-12-09_big")
+            b.wait("window.WS && WS.debug().cells.length && WS.debug().cells[0].bars > 0 && WS.setupsUi()", timeout=120)
+            b.wait("WS.setups().list.length === 5000", timeout=60)
+            b.eval("WS.idle()", timeout=60)
+            r = b.eval(SETUPS_JS, timeout=120)
+            for k, v in r.items():
+                put(f"page: {k}", v, "rows" if k.startswith("rows") else "ms")
+    finally:
+        if srv:
+            srv.shutdown()
+            srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+SETUPS_JS = """(function(){
+  function sel(id, v){ var e=document.getElementById(id); e.value=v; e.dispatchEvent(new Event('change', {bubbles:true})); }
+  function time(fn, n){ var xs=[]; for (var i=0;i<n;i++){ var t0=performance.now(); fn(); document.getElementById('setList').offsetHeight; xs.push(performance.now()-t0); }
+    xs.sort(function(a,b){return a-b;}); return Math.round(xs[xs.length>>1]*1000)/1000; }
+  var out = {};
+  document.querySelector('#side .tab[data-side=setups]').click();
+  out['the 5,000-row list painted (the first 200 rows drawn)'] = time(function(){ sel('setSide','long'); sel('setSide',''); }, 5);
+  out['filter: one side (2,500 of 5,000)'] = time(function(){ sel('setSide','long'); }, 5);
+  sel('setSide','');
+  out['filter: a result (1,667 of 5,000)'] = time(function(){ sel('setRes','win'); }, 5);
+  sel('setRes','');
+  out['rows in the DOM after a full paint'] = document.querySelectorAll('#setList .su').length;
+  out['the next 200 rows appended (scrolled to the end)'] = time(function(){ var m=document.getElementById('setMore'); if (m) m.click(); }, 5);
+  out['rows in the DOM after 5 more pages'] = document.querySelectorAll('#setList .su').length;
+  var a = document.querySelector("#setList .su[data-k='3'] .mk a[data-m='good']");
+  out['a mark set (the row redrawn; the save runs after)'] = time(function(){ a = document.querySelector("#setList .su[data-k='3'] .mk a[data-m='good']"); a.click(); }, 4);
+  return out;
+})()"""
+
+
 def bench_node():
     print("node: core.js indicators on 100,000 bars")
     node = shutil.which("node")
@@ -424,6 +516,6 @@ if __name__ == "__main__":
         which = [a for a in which if a != str(out) and a != sys.argv[sys.argv.index("--json") + 1]]
     for w in which:
         {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes,
-         "watch": bench_watch, "add": bench_add, "alerts": bench_alerts}[w]()
+         "watch": bench_watch, "add": bench_add, "alerts": bench_alerts, "setups": bench_setups}[w]()
     if out:
         out.write_text(json.dumps(OUT, indent=1), encoding="utf-8")

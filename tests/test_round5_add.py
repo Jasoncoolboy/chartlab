@@ -69,9 +69,26 @@ class Runner:
         return 4242
 
 
+# The symbols these tests add by hand (as priceData's job would). A scratch root never holds them, whatever the real
+# registry holds by now: the owner's first real addition (US100, 2026-12-09) made "priceData lacks US100" false.
+ADDED_HERE = ("US100", "EURSEK")
+
+
 def scratch_root(tmp: Path):
-    """A priceData root: the real package (registry included), the last days of real EURUSD, FTMO's catalogue."""
+    """A priceData root: the real package (its registry minus ADDED_HERE), the last days of real EURUSD, FTMO's
+    catalogue."""
     make_root(tmp, days=12, cut_hours=30)
+    reg = tmp / "price_data" / "symbols.json"
+    doc = json.loads(reg.read_text(encoding="utf-8"))
+    doc["symbols"] = [e for e in doc["symbols"] if e.get("symbol") not in ADDED_HERE]
+    reg.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    man = tmp / "data" / "clean" / "manifest.json"
+    m = json.loads(man.read_text(encoding="utf-8"))
+    for v in m.values():                                   # every per-symbol map of the manifest
+        if isinstance(v, dict):
+            for sym in ADDED_HERE:
+                v.pop(sym, None)
+    man.write_text(json.dumps(m), encoding="utf-8")
     (tmp / "data" / "live").mkdir(parents=True, exist_ok=True)
     (tmp / "data" / "live" / "catalog.json").write_text(json.dumps(CATALOG), encoding="utf-8")
     return tmp

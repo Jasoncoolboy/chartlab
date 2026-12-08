@@ -175,6 +175,10 @@ df = pricedata.load_frame("EURUSD", "M15")       # UTC index: df.index.hour is a
   `python run.py rows --rows rows.json --symbol EURUSD --timeframe M15 --clock ftmo --extra-tfs H1 H4 D1 --out <folder>`
   (row keys are in the README). A stop/target on the wrong side of the entry, a missing `--clock`, or a
   trigger outside the bars is refused with the row named — nothing is clamped or guessed.
+- **Setups for the Workstation:** `setups_io.publish(system, study, rows, clock=..., symbol=..., timeframe=...)`
+  (or `python run.py publish-setups ...`) writes `workspace/setups/<system>/<date>_<study>.json`, checked like the
+  page and written atomically; the Setups tab shows it within seconds and keeps the owner's marks and notes in
+  `<file>.review.json`. The guideline: `docs/SETUPS_GUIDE.md`.
 - ⛔ **Clean years only (from 2022-01-01).** priceData's `data/clean` holds only its verified-clean years
   and that is all a page gets; an earlier `start` raises `pricedata.DataWarning`. `pre_clean=True` /
   `--pre-clean` adds, for context only, the earlier years whose prices priceData verified (FX from 2020,
