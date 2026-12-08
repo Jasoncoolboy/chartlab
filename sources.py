@@ -28,6 +28,8 @@ evening open). When that does not decide, ``resolve`` raises and asks for ``sour
 from __future__ import annotations
 
 import datetime as dt
+import functools
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -335,6 +337,50 @@ def to_utc(df: pd.DataFrame, source: str | None = None) -> pd.DataFrame:
 # times handed in with a source's bars (trades, zones, setup rows)
 # --------------------------------------------------------------------------
 _TZ_SUFFIX = re.compile(r"(Z|[+-]\d{2}:?\d{2})$")
+# a bare ISO time as systems write it (hours 00-23): the scalar path reads it without pandas
+_ISO_NAIVE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?)?")
+_EPOCH = dt.datetime(1970, 1, 1)
+_SECOND = dt.timedelta(seconds=1)
+_FAST_RANGE = (31_536_000, 7_258_118_400)          # 1971-01-01 .. 2200-01-01: inside pandas' range
+
+
+@functools.lru_cache(maxsize=None)
+def _us_dst_bounds_s(year: int) -> tuple[int, int]:
+    """``_us_dst_bounds(year)`` in epoch seconds (whole hours), for the scalar path."""
+    start, end = _us_dst_bounds(year)
+    return int(start.astype("int64")) // 1_000_000_000, int(end.astype("int64")) // 1_000_000_000
+
+
+def _wall_seconds(value):
+    """A bare wall-clock time as epoch seconds read as if UTC, floored (as the pandas path floors its nanoseconds), for
+    the common inputs: a naive ISO string, a naive datetime or Timestamp, an epoch number. ``None`` for anything else
+    (a zone, another format, an invalid date, out of range, NaT, NaN): the pandas path then decides, as before."""
+    t = type(value)
+    if t is str:
+        v = value.strip()
+        if not _ISO_NAIVE.fullmatch(v):
+            return None
+        try:
+            s = (dt.datetime.fromisoformat(v) - _EPOCH) // _SECOND
+        except ValueError:                             # 2026-02-30: the pandas path says why
+            return None
+    elif t is dt.datetime:
+        if value.tzinfo is not None:
+            return None
+        s = (value - _EPOCH) // _SECOND
+    elif t is pd.Timestamp:
+        if value.tzinfo is not None:
+            return None
+        s = value.as_unit("ns").value // 1_000_000_000
+    elif t is int or isinstance(value, np.integer):
+        s = int(value)
+    elif t is float or isinstance(value, np.floating):
+        if not math.isfinite(value):
+            return None
+        s = int(value)
+    else:
+        return None
+    return s if _FAST_RANGE[0] <= s < _FAST_RANGE[1] else None
 
 
 def to_utc_epoch(value, clock: str = "utc") -> int:
@@ -345,11 +391,28 @@ def to_utc_epoch(value, clock: str = "utc") -> int:
     without a zone, an epoch number - is a wall-clock label in ``clock``:
     ``utc`` (as is), ``myt`` (minus 8 h) or ``ftmo`` (FTMO server time, converted
     with the US-DST rule).
+
+    The common inputs take a scalar path without pandas (about 150 times faster; proven equal to
+    ``ftmo_server_to_utc`` and to the pandas path in ``tests/test_sources.py``); anything else goes through pandas.
     """
     if clock not in CLOCKS:
         raise ClockError(f"unknown clock {clock!r}; use one of {list(CLOCKS)}")
     if isinstance(value, bool):
         raise TypeError("boolean is not a timestamp")
+    s = _wall_seconds(value)
+    if s is None:
+        return _to_utc_epoch_pandas(value, clock)
+    if clock == "ftmo":                 # ftmo_server_to_utc's rule: summer time when label - 3 h falls inside US DST
+        u3 = s - 10_800
+        a, b = _us_dst_bounds_s((_EPOCH + dt.timedelta(seconds=u3)).year)
+        return u3 if a <= u3 < b else s - 7_200
+    if clock == "myt":
+        return s - int(TIMEZONES["MYT"])
+    return s
+
+
+def _to_utc_epoch_pandas(value, clock: str) -> int:
+    """``to_utc_epoch`` through pandas, for every input it takes: the fallback of the scalar path and its reference."""
     aware = False
     if isinstance(value, (dt.datetime, pd.Timestamp)):
         aware = value.tzinfo is not None

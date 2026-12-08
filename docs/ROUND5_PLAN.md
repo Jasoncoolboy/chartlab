@@ -536,8 +536,9 @@ pull request per phase, stacked; each version below is one phase.
 | 2 speed | 0.9.0 | `round5-phase2` | done, PR #8 |
 | 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
 | 4 watchlist + live set | 0.11.0 | `round5-phase4` | done, PR #10 (priceData PR #3) |
-| 5 add a symbol through priceData | 0.12.0 | `round5-phase5` | done, PR #11 (priceData PR #4); no real addition run yet |
+| 5 add a symbol through priceData | 0.12.0 | `round5-phase5` | done, PR #11 (priceData PR #4); first real addition: US100, 2026-12-09 |
 | 6 alerts | 0.13.0 | `round5-phase6` | done, PR #12 |
+| 7 setups guideline | 0.14.0 | `round5-phase7` | done, PR #13 |
 
 PRs #7 to #10 (and priceData #3) were merged into `main` / `master` on 2026-12-07; each phase from 5 on branches from
 `main` once the previous one is merged.
@@ -683,3 +684,90 @@ Checks (`tests/test_round5_alerts.py`, real priceData bars pinned at 2026-12-01)
 | the Log over those 10,697 lines: the newest 100 / a page from the middle / a search with "failed only" | 0.07 / 0.49 / 9.4 ms |
 | an alert edited (validated, saved atomically) | 3.0 ms |
 | ChartLab's whole suite (400 tests, the page tests in headless Edge included) | 7 min 20 s |
+
+### Phase 7: setups (v0.14.0)
+
+Owner, 2026-12-09: "yes start phase 7". Built as §4.6 says, with these details:
+- the file day is the **Malaysian** day of `meta.generated_at` (UTC). A run at 01:50 Malaysian time is filed under that
+  day, not the UTC day before;
+- the page module `assets/workstation/setups.js` (`app.js` keeps thin hooks: `showSetup`, `redrawSetup`, the keys);
+- review marks are `good`, `bad`, `maybe`, plus a note per setup, saved with a revision. A stale write gets 409; the
+  page then merges and writes again;
+- the guideline `docs/SETUPS_GUIDE.md`. The global notes (ChartLab section), `docs/AI_INTEGRATION.md` and
+  engulfingCore's `CLAUDE.md` point to it.
+
+Found on the way (each with a test or a screenshot):
+- drawing every row: 718 ms for 5,000 rows, 342 ms a filter. Now 200 at a time (51 / 36 ms);
+- a failed review save would have retried at once in a loop. Now every 5 s with one message; a page test counts the
+  requests (1 while the server is down);
+- the screenshots at the panel's own width: wrapped dates, cut filter labels, a long study name scrolling sideways.
+
+Found in a review pass before the PR (each with a test):
+- an open trade's pandas `NaT` was written as the text "NaT" and refused; NaT and `pd.NA` are now null;
+- Windows device names (`CON`, `NUL`) and names ending in a dot were accepted; now refused;
+- a non-numeric review `base` gave a 500 (now 400);
+- two threads publishing one study shared a temp-file name (now one per thread; 2 x 25 publishes at once land whole);
+- a damaged rewrite of the open file was read again at every poll, with a message each time. Now a file that is
+  itself bad (a 4xx answer) is read once per version; a failure that may pass (no answer, a 5xx) is tried once more
+  15 s later. The page test fails on the old rule (a planted control);
+- **publishing 5,000 rows with FTMO server-time strings took 10.9 s.** The benchmark had timed only UTC epochs. Every
+  time went through pandas one at a time, and every GET of such a file paid the same again. `sources.to_utc_epoch`
+  now reads the common inputs without pandas: 5,000 FTMO strings take 18 ms (2,700 before), the publish 190 ms, its
+  GET 152 ms. It equals `ftmo_server_to_utc` (the rule checked against Dukascopy) on every 15-minute label 2019-2027
+  and every minute of the four days around each switch, and equals the pandas path on every input form and clock.
+  The same comparison with the spring switch one hour early finds the differences (`tests/test_sources.py`);
+- the suite printed 20 `ResourceWarning`s: four test helpers did not close an HTTP error, and neither did the alert
+  engine (Phase 6). A refused delivery (Telegram, its chat list, a webhook) left its response open until the garbage
+  collector. `alerts.py` closes it where it is caught now; the new test fails on the old code.
+
+Checks (`tests/test_round5_setups.py`, 17 tests):
+- the published file, path and meta;
+- each refusal named, with nothing written;
+- numpy / pandas values;
+- bare FTMO times equal an independent New-York-time + 7 h reference across both 2026 switches;
+- the atomic write: a failure keeps the old file; a polling reader sees only whole files over 40 re-publishes; two
+  writers of one study at once;
+- the listing and its cache (a poll reads no file); names leaving the inbox refused;
+- the review: revision, 409, kept over a re-run;
+- the CLI;
+- the page in headless Edge: grouping, a file appearing live, filters equal to Python's count, ↑ / ↓ / `]` moving
+  the chart, marks and notes over a reload and a re-publish, a 409 merge, paging, no re-read while idle, the retry,
+  a damaged rewrite read once and a passing failure tried again.
+
+| measured on this PC, 2026-12-09 (`python tests/bench_round5.py setups`, real EURUSD M15 bars) | time |
+|---|---|
+| publish 5,000 rows with UTC epochs (every check, then the atomic write) | 145 ms |
+| publish 5,000 rows with FTMO server-time strings (10.9 s before the scalar path) | 190 ms |
+| the inbox listing, 201 files, cold (every file read once) | 115 ms |
+| the inbox listing, a poll (cached: one stat per file) | 16 ms |
+| `GET /api/setups` (201 files, cached) | 28 ms |
+| `GET` one 5,000-row file, UTC / FTMO clock (parse + JSON) | 127 / 152 ms |
+| the page: the 5,000-row list painted (the first 200 rows drawn; 718 ms when every row was drawn) | 52 ms |
+| the page: a filter, 2,500 of 5,000 rows / 1,667 of 5,000 | 34 / 53 ms |
+| the page: the next 200 rows, scrolled to | 68 ms |
+| the page: a mark set (the row redrawn; the save runs after) | 49 ms |
+| ChartLab's whole suite (420 tests, the page tests in headless Edge included) | 8 min 4 s |
+
+### The first real addition: US100 (2026-12-09)
+
+The owner chose US100 and closed the FTMO terminal; priceData's job (`python -u scripts/add_symbol.py US100.cash`)
+ran 03:03 -> 03:44 MYT and **built** it: every gate passed, clean from 2022-01-01, 0 unexplained findings. The costs are
+prepared, not adopted: until the owner adopts them, ChartLab says "no FTMO cost model yet" for US100. Record:
+priceData `docs/ADD_SYMBOL.md` "The first real run".
+
+| step | seconds |
+|---|---|
+| probe | 14.3 |
+| dump from 2019 | 1,575.4: about 2 minutes of dump, then the terminal hung on exit (below) |
+| gates / build / promote | 7.4 / 30.2 / 159.6 |
+| second session | 639.6 |
+| costs | 53.2 |
+| total | 2,494.9 (41.6 min; about 17.5 min without the hang; priceData's estimate is 20) |
+
+- ⚠ **The terminal hung on exit.** Its journal said `Terminal stopped with 0` at 03:06:00, after five `LiveUpdate
+  timeout on stop`. The `terminal64` process stayed alive, and the dump launcher waits on it without limit. The
+  process (the job's own `/config:`) was ended by hand at 03:29, and the job then passed. The daily refresh uses the
+  same launcher. A grace-period fix is proposed in priceData, waiting for the owner's go.
+- Two tests assumed "priceData lacks US100": ChartLab's `test_round5_add` (its scratch root now leaves out the
+  symbols its tests add by hand) and priceData's registry snapshot (it now pins the hand-kept part, and a new test
+  checks each job-added symbol).

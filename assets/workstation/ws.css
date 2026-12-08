@@ -225,3 +225,24 @@ body.focus #tools,body.focus #side,body.focus #status{display:none!important}
 .cell .alPlus{position:absolute;z-index:7;width:18px;height:18px;line-height:16px;text-align:center;border-radius:3px;background:var(--panel2);border:1px solid var(--border);color:var(--text);cursor:pointer;font-size:14px;user-select:none}
 .cell .alPlus:hover{background:var(--acc);border-color:var(--acc);color:#fff}
 .cell.alHover canvas,.cell.alHover td,.cell.alHover div{cursor:ns-resize!important}
+/* round 5 Phase 7: the Setups tab (setups.js) */
+#sideSetups{contain:inline-size}   /* a long label or study name never widens the side panel: it is cut with an ellipsis */
+.sustudies{max-height:30vh;overflow-y:auto;overflow-x:hidden;border-bottom:1px solid var(--border)}
+.sust{display:flex;gap:6px;align-items:center;padding:4px 8px;cursor:pointer;font-size:11px;border-bottom:1px solid rgba(42,46,57,.5);white-space:nowrap}
+.sust .nm{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;min-width:0}.sust .cnt{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:45%}
+.sust:hover{background:var(--panel2)}.sust.cur{background:rgba(41,98,255,.18)}.sust.err{color:var(--warn)}
+.suchips{flex-wrap:wrap;gap:4px}
+.suchips .chip{padding:1px 6px;border:1px solid var(--border);border-radius:9px;cursor:pointer;font-size:11px;color:var(--muted)}
+.suchips .chip.on{border-color:var(--acc);color:var(--text);background:rgba(41,98,255,.18)}
+.sufilt{flex-wrap:wrap;gap:4px;align-items:center}
+.sufilt select,.sufilt input{font-size:11px;flex:1 1 0;min-width:0;max-width:130px}
+.sucount{padding-top:0}
+.su .a{display:flex;gap:6px;align-items:center;white-space:nowrap}.su .t{white-space:nowrap}.su .lb{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.su .mk{display:inline-flex;gap:2px;margin-left:4px}
+.su .mk a{width:14px;text-align:center;color:var(--muted);opacity:.45;cursor:pointer;border-radius:3px}
+.su .mk a:hover{opacity:1;background:var(--panel2)}
+.su .mk a.on{opacity:1;font-weight:700}.su .mk a.good.on{color:var(--up)}.su .mk a.bad.on{color:var(--down)}.su .mk a.maybe.on{color:var(--warn)}
+.sunote{padding:4px 8px;border-bottom:1px solid var(--border)}.sunote textarea{width:100%;height:54px;resize:vertical;box-sizing:border-box;font:inherit;font-size:12px}
+#setInfo{display:block;padding:4px 8px;line-height:1.45}#setInfo .warn{color:var(--warn)}
+.sumore{padding:8px;text-align:center;color:var(--muted);cursor:pointer;font-size:11px}.sumore:hover{color:var(--text)}
+.suhelp{display:inline-block;width:15px;height:15px;line-height:15px;text-align:center;border:1px solid var(--border);border-radius:50%;color:var(--muted);cursor:help;font-size:10px}

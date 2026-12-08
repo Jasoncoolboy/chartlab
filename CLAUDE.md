@@ -27,7 +27,7 @@ v0.8.0 (2026-12-04, round 4):
 - saves are kept in the browser until the server confirms them (badge, retry, leave warning, restore);
 - a favourite tools bar and Alt tool keys.
 Never run the launcher or `serve --live` on the owner's port 8765 or workspace in a test.
-Round 5 (2026-12-07 / 08, `docs/ROUND5_PLAN.md` §10): v0.8.1 to v0.13.0, one PR per phase; each merge commit
+Round 5 (2026-12-07 / 09, `docs/ROUND5_PLAN.md` §10): v0.8.1 to v0.14.0, one PR per phase; each merge commit
 gets an annotated tag `vX.Y.Z` ("ChartLab X.Y.Z (date)"), pushed (owner, 2026-12-08). v0.12.0 "Add to priceData":
 ChartLab only ASKS (`adding.py`); priceData's own job (`scripts/add_symbol.py`, its registry `price_data/symbols.json`,
 one maintenance lock) does the work and PREPARES the costs, never adopts them; until a person adopts them ChartLab says
@@ -37,6 +37,10 @@ v0.13.0 alerts: the page's alert UI is `assets/workstation/alerts.js`; the engin
 `indicators.py` = `core.js`, compared through node) judges every alert on priceData M1 with one clock per pass
 (`check(now)`). A new condition is proven against an independent brute-force walk and a cut test with a planted
 leak (`tests/test_round5_alerts.py`). Tests deliver only to a local fake endpoint.
+v0.14.0 setups: a system publishes with `setups_io.publish(...)` (or `run.py publish-setups`) into
+`workspace/setups/<system>/<Malaysian date>_<study>.json`, checked like the page and written atomically; the page
+module is `assets/workstation/setups.js`; the owner's marks and notes live in `<file>.review.json` (revision,
+409). The guideline for every system: `docs/SETUPS_GUIDE.md`.
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

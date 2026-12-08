@@ -420,6 +420,34 @@ def cmd_rows(args):
         print("gallery", chart.gallery(OUT / "charts", title="Charts", subtitle="offline pages"))
 
 
+def cmd_publish_setups(args):
+    """setups_io.publish from the command line: a rows file (a JSON list, or a whole {clock, symbol, timeframe, rows,
+    meta} document whose fields the flags may fill or override) into the Workstation's inbox."""
+    from . import setups_io
+    doc = json.loads(Path(args.rows).read_text(encoding="utf-8"))
+    if isinstance(doc, list):
+        doc = {"rows": doc}
+    if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
+        raise SystemExit('error: the rows file is a JSON list of rows or {"rows": [...], ...}')
+    meta = dict(doc.get("meta") or {})
+    for k in ("system", "study", "generated_at"):    # a file published before: the flags name this run
+        meta.pop(k, None)
+    for k in ("commit", "data_end", "notes"):
+        if getattr(args, k) is not None:
+            meta[k] = getattr(args, k)
+    clock = args.clock or doc.get("clock")
+    timeframe = args.timeframe or doc.get("timeframe")
+    if not timeframe:
+        raise SystemExit("error: --timeframe (or a 'timeframe' in the rows file) is required")
+    try:
+        path = setups_io.publish(args.system, args.study, doc["rows"], clock=clock,
+                                 symbol=args.symbol or doc.get("symbol") or "", timeframe=timeframe, meta=meta,
+                                 date=args.date, workspace=args.workspace)
+    except setups_io.PublishError as exc:
+        raise SystemExit(f"error: {exc} (nothing written)")
+    print(f"{len(doc['rows'])} setups -> {path}")
+
+
 def cmd_serve(args):
     from . import server
     server.serve(args.port, root=args.root, workspace=args.workspace, open_browser=args.open, live=args.live,
@@ -585,6 +613,22 @@ def main(argv=None):
     p.add_argument("--no-popup", action="store_true",
                    help="live mode: no popup when the FTMO terminal closes (the page still shows a banner)")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("publish-setups", help="publish a system's setup rows to the Workstation's inbox "
+                                              "(workspace/setups/<system>/<date>_<study>.json; docs/SETUPS_GUIDE.md)")
+    p.add_argument("--system", required=True, help="the system's folder name, e.g. engulfingCore")
+    p.add_argument("--study", required=True, help="the study / run name, e.g. s8e")
+    p.add_argument("--rows", required=True, help="a JSON file: a list of rows, or {clock, symbol, timeframe, rows, meta}")
+    p.add_argument("--clock", default=None, choices=["ftmo", "utc", "myt"],
+                   help="the clock of every bare time in the rows (required unless the file names it)")
+    p.add_argument("--symbol", default=None, help="the symbol of rows that do not name one")
+    p.add_argument("--timeframe", default=None, help="the timeframe the setups are on, e.g. M15")
+    p.add_argument("--commit", default=None, help="the system's git commit (meta)")
+    p.add_argument("--data-end", dest="data_end", default=None, help="the last priceData bar used (meta)")
+    p.add_argument("--notes", default=None, help="free text (meta)")
+    p.add_argument("--date", default=None, help="the file's date YYYY-MM-DD (default: today, UTC)")
+    p.add_argument("--workspace", default=None, help="the Workstation's workspace (default chartlab/workspace)")
+    p.set_defaults(func=cmd_publish_setups)
 
     p = sub.add_parser("busy", help="print why priceData needs the FTMO terminal closed now (a symbol being added, "
                                     "or a priceData job running); nothing when it does not")

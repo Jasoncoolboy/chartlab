@@ -10,8 +10,10 @@ import gzip
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     import numpy as np
@@ -226,6 +228,55 @@ class TestOverlayTimes(unittest.TestCase):
             self.assertEqual(S.to_utc_epoch("2026-01-15T10:00:00Z", clock), utc)
             self.assertEqual(S.to_utc_epoch("2026-01-15T18:00:00+08:00", clock), utc)
             self.assertEqual(S.to_utc_epoch(dt.datetime(2026, 1, 15, 18, tzinfo=dt.timezone(dt.timedelta(hours=8))), clock), utc)
+
+    def test_the_scalar_path_equals_the_verified_rule(self):
+        """to_utc_epoch reads the common inputs without pandas (2026-12-09: 5,000 FTMO setup rows took 10.9 s to
+        publish). On every 15-minute label 2019-2027 and every minute of the four days around each switch it must
+        equal ftmo_server_to_utc, the vectorised rule checked against Dukascopy; and the same comparison with the
+        spring switch one hour early must find differences (the test has power)."""
+        days = [pd.Timestamp(b).normalize() for y in range(2019, 2028) for b in S._us_dst_bounds(y)]
+        labels = pd.date_range("2019-01-01", "2027-12-31 23:45", freq="15min").append(
+            [pd.date_range(d - pd.Timedelta(days=2), d + pd.Timedelta(days=2), freq="1min") for d in days]).unique()
+        text = list(labels.strftime("%Y-%m-%d %H:%M"))
+        self.assertTrue(all(S._wall_seconds(v) is not None for v in text[:: 997]), "the scalar path is taken")
+        ref = S.ftmo_server_to_utc(labels).asi8 // 1_000_000_000
+        got = np.array([S.to_utc_epoch(v, "ftmo") for v in text])
+        bad = np.flatnonzero(got != ref)
+        self.assertEqual(len(bad), 0, f"{len(bad)} of {len(text)} labels differ, first {list(labels[bad[:3]])}")
+        orig = S._us_dst_bounds_s
+        with mock.patch.object(S, "_us_dst_bounds_s", lambda y: (orig(y)[0] - 3600, orig(y)[1])):
+            planted = np.array([S.to_utc_epoch(v, "ftmo") for v in text])
+        self.assertGreater(int((planted != ref).sum()), 0, "a one-hour-early spring switch must be seen")
+        self.assertIs(S._us_dst_bounds_s, orig)                                 # the patch is undone
+
+    def test_the_scalar_path_equals_the_pandas_path_on_every_form(self):
+        stamps = pd.date_range("2022-01-01", "2026-12-31", freq="101h").append(      # (every minute of the switches:
+            pd.date_range("2026-03-08 06:00", "2026-03-08 08:30", freq="5min")).append(  # the test above)
+            pd.date_range("2026-11-01 05:00", "2026-11-01 07:30", freq="5min"))
+        forms = []
+        for t in stamps:
+            e = t.value // 1_000_000_000
+            forms += [t.strftime("%Y-%m-%d %H:%M"), t.strftime("%Y-%m-%dT%H:%M:%S"), t.strftime("%Y-%m-%d %H:%M:%S.25"),
+                      " " + t.strftime("%Y-%m-%d %H:%M") + " ", t.strftime("%Y-%m-%d"), t.to_pydatetime(), t,
+                      int(e), float(e) + 0.7, np.int64(e), np.float64(e) + 0.2]
+        for clock in S.CLOCKS:
+            for v in forms:
+                self.assertIsNotNone(S._wall_seconds(v), repr(v))          # the scalar path is what is compared
+                self.assertEqual(S.to_utc_epoch(v, clock), S._to_utc_epoch_pandas(v, clock), (repr(v), clock))
+        # everything else goes through pandas, as before
+        for v in ("2026-01-15T10:00:00Z", "2026-01-15 18:00+08:00", "2026/01/15 10:00", "2026.01.15 10:00",
+                  "2026-01-15 24:00", "2026-02-30 10:00", "2026-01-15 10:00:00.123456789", "3000-01-01", "1700000000",
+                  pd.NaT, float("nan"), np.float64("inf"), 10 ** 12, pd.Timestamp("2026-01-15 10:00", tz="UTC"),
+                  dt.datetime(2026, 1, 15, 10, tzinfo=dt.timezone.utc), np.bool_(True)):
+            self.assertIsNone(S._wall_seconds(v), repr(v))
+        with self.assertRaises(ValueError):
+            S.to_utc_epoch("2026-02-30 10:00", "ftmo")                       # pandas' own error, as before
+        # the speed it was made for: 20,000 FTMO labels (10.8 s on the pandas path) well under a second
+        text = [t.strftime("%Y-%m-%d %H:%M") for t in pd.date_range("2025-01-01", periods=20_000, freq="47min")]
+        t0 = time.perf_counter()
+        for v in text:
+            S.to_utc_epoch(v, "ftmo")
+        self.assertLess(time.perf_counter() - t0, 1.0)
 
     def test_bad_input(self):
         with self.assertRaises(S.ClockError):

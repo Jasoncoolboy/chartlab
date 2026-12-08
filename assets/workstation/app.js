@@ -75,7 +75,7 @@
   var S = defaults();                              // persisted per window (workspace/layout.json)
   var cells = [];
   var R = null;                                    // replay state, null when live
-  var SETUPS = { name: null, list: [], cur: -1 };
+  var SU = null;                                    // the Setups tab (setups.js, round 5 Phase 7)
   var bc = ("BroadcastChannel" in window) ? new BroadcastChannel("chartlab-ws") : null;
   var lastTool = {};
   var saveTimer = null, toastTimer = null, syncing = 0;
@@ -1391,7 +1391,7 @@
     if (S.side === "data") { var ac = activeCell(); if (ac) DESK.dataWindow(ac, null); }
     else if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects();
     else if (S.side === "trade") paintPractice(); else if (S.side === "alerts" && AL) { AL.paintSide(true); refreshAlerts(); }
-    else loadSetupFiles();
+    else if (SU) { SU.paint(); SU.refresh(); }
   }
   /** The watchlist (round 5 Phase 4): assets/workstation/watch.js. */
   function paintWatch() { if (WL) { WL.paint(); WL.quoteTick(); } }
@@ -1431,46 +1431,13 @@
     });
   }
 
-  // ------------------------------------------------------------------ setups
-  function loadSetupFiles() {
-    api("/api/setups").then(function (j) {
-      var sel = $("setFile"), cur = SETUPS.name;
-      sel.innerHTML = "<option value=''>— setup file —</option>" + j.files.map(function (f) { return "<option" + (f === cur ? " selected" : "") + ">" + esc(f) + "</option>"; }).join("") +
-        (cur && j.files.indexOf(cur) < 0 ? "<option selected>" + esc(cur) + "</option>" : "");
-      $("setInfo").textContent = j.files.length ? "" : "No files yet: put {clock, symbol, timeframe, rows} JSON in " + j.folder + ", or Paste.";
-    }).catch(function (e) { toast(e.message, true); });
-    paintSetups();
-  }
-  function openSetupFile(name, focusId) {
-    if (!name) return Promise.resolve();
-    return api("/api/setups/" + encodeURIComponent(name)).then(function (j) {
-      SETUPS = { name: name, list: j.setups, cur: -1, label: j.label, clock: j.clock };
-      var sel = $("setFile");
-      if (!Array.prototype.some.call(sel.options, function (o) { return o.value === name; })) sel.add(new Option(name, name));
-      sel.value = name;
-      $("setInfo").textContent = j.count + " setups · rows clock " + j.clock + " (shown in " + S.tz + ")";
-      paintSetups();
-      var k = focusId ? j.setups.findIndex(function (s) { return s.id === focusId; }) : -1;
-      if (k >= 0) showSetupAt(k);
-    }).catch(function (e) { $("setInfo").textContent = e.message; toast(e.message, true); });
-  }
-  function paintSetups() {
-    var w = $("setList");
-    w.innerHTML = SETUPS.list.map(function (s, k) {
-      var n = s.net != null ? "<span class='n " + (s.net >= 0 ? "up" : "dn") + "'>" + fmtNet(s) + "</span>" : "";
-      return "<div class='su" + (k === SETUPS.cur ? " cur" : "") + "' data-k='" + k + "'><div class='a'><span class='d " + s.dir + "'>" + (s.dir === "long" ? "L" : "S") +
-        "</span><b>" + esc(s.symbol || "") + "</b><span>" + esc(s.tf) + "</span><span class='t'>" + C.fmtTime(s.entry_time, OFF) + "</span>" +
-        "<span class='flex'></span>" + n + "</div><div class='muted'>" + esc(s.label || s.id) + (s.rr ? " · RR " + s.rr : "") + "</div></div>";
-    }).join("");
-    Array.prototype.forEach.call(w.querySelectorAll(".su"), function (r) { r.onclick = function () { showSetupAt(+r.dataset.k); }; });
-  }
-  function showSetupAt(k) {
-    var s = SETUPS.list[k]; if (!s) return;
-    SETUPS.cur = k; paintSetups();
+  // ------------------------------------------------------------------ setups (round 5 Phase 7: setups.js)
+  function openSetupFile(name, focusId) { return SU ? SU.load(name, focusId) : Promise.resolve(); }
+  /** One setup on the active chart: its timeframe (unless the chart keeps its own) and its symbol's costs. */
+  function showSetup(s) {
     var c = activeCell();
     if (s.tf && SYMS[s.symbol || c.cfg.symbol] && DESK.allowed(s.symbol || c.cfg.symbol, s.tf) && c.cfg.tf !== s.tf && !c.cfg.keepTf) c.cfg.tf = s.tf;
     if (s.symbol) loadCosts(s.symbol);
-    var r = document.querySelector(".su.cur"); if (r) r.scrollIntoView({ block: "nearest" });
     return c.showSetup(s).then(function () { scheduleSave(); paintHeader(); });
   }
   function pasteSetups() {
@@ -1484,12 +1451,12 @@
       if (Array.isArray(doc)) doc = { rows: doc };
       doc.clock = doc.clock || $("pClock").value; doc.symbol = doc.symbol || $("pSym").value.toUpperCase(); doc.timeframe = doc.timeframe || $("pTf").value.toUpperCase();
       post("/api/setups/parse", doc).then(function (j) {
-        SETUPS = { name: null, list: j.setups, cur: -1, label: "pasted", clock: j.clock };
-        $("setInfo").textContent = j.count + " pasted setups · clock " + j.clock; closeModal(); S.side = "setups"; paintSide(); paintSetups();
-        if (j.setups.length) showSetupAt(0);
+        closeModal(); S.side = "setups"; S.sideOpen = true; paintSide();
+        if (SU) SU.setPasted(j);
       }).catch(function (e) { $("pErr").textContent = e.message; });
     };
   }
+
 
   // ------------------------------------------------------------------ indicators UI
   function indicatorsModal() {
@@ -2319,7 +2286,7 @@
       c.setData(false); c.importDrawings(saved[i].d); c.drawSetup();
       if (saved[i].v) c.showRange(saved[i].v.from, saved[i].v.to);
     });
-    paintHeader(); paintSetups(); paintReplay(); paintAlerts(); scheduleSave();
+    paintHeader(); if (SU) SU.paint(); paintReplay(); paintAlerts(); scheduleSave();
   }
 
   // ------------------------------------------------------------------ keys and wiring
@@ -2346,8 +2313,6 @@
       var c = activeCell();
       modal("Data notes · " + c.cfg.symbol + " " + c.cfg.tf, (c.notes || []).map(function (n) { return "<p>" + (n.level === "warn" ? "⚠ " : "✓ ") + esc(n.text) + "</p>"; }).join(""));
     };
-    $("setFile").onchange = function () { openSetupFile($("setFile").value); };
-    $("setPaste").onclick = pasteSetups;
     $("rpPick").onclick = function () { if (R) { R.picking = true; $("rpPick").classList.add("armed"); } };
     $("rpGo").onclick = function () { var t = C.parseTime($("rpDate").value, OFF); if (isFinite(t)) replayStart(t); else toast("replay: use YYYY-MM-DD HH:MM", true); };
     $("rpPlay").onclick = function () { replayPlay(); }; $("rpStep").onclick = function () { replayStep(); }; $("rpExit").onclick = function () { replayExit(); };
@@ -2365,6 +2330,7 @@
       var c = activeCell(), k = e.key, mod = e.ctrlKey || e.metaKey;
       if (!$("modal").classList.contains("hide")) { if (k === "Escape") closeModal(); return; }
       if (WL && WL.onKey(e)) { e.preventDefault(); return; }
+      if (SU && SU.onKey(e)) { e.preventDefault(); return; }
       if (DESK.onKey(e)) { e.preventDefault(); return; }
       if (k === "Escape") { hidePop(); closeModal(); if (c.dm.tool()) { c.dm.cancelPending(); c.dm.setTool(null); } else c.dm.select([]); paintTools(null); return; }
       if ((k === "Delete" || k === "Backspace") && c.dm.selection().length) { c.dm.selection().slice().forEach(function (id) { var d = c.dm.get(id); if (d && !d.locked) c.dm.remove(id); }); e.preventDefault(); return; }
@@ -2383,7 +2349,7 @@
       if (e.shiftKey && !mod && !e.altKey && (k === "B" || k === "S")) { placeOrder(k === "B" ? 1 : -1); e.preventDefault(); return; }
       if (e.altKey && k === "Enter") { toggleMax(S.max === S.active ? null : S.active); e.preventDefault(); return; }
       if (e.altKey && (k === "a" || k === "A")) { alertDialog({ symbol: c.cfg.symbol, price: c.hover && c.crossPrice != null ? c.crossPrice : null }); e.preventDefault(); return; }
-      if (k === "]" || k === "[") { if (SETUPS.list.length) showSetupAt(Math.max(0, Math.min(SETUPS.list.length - 1, SETUPS.cur + (k === "]" ? 1 : -1)))); return; }
+      if (k === "]" || k === "[") { if (SU) SU.step(k === "]" ? 1 : -1); return; }
       var ts = c.chart.timeScale(), lr = ts.getVisibleLogicalRange(); if (!lr) return;
       if (k === "ArrowLeft" || k === "ArrowRight") { var d = k === "ArrowLeft" ? -1 : 1; ts.setVisibleLogicalRange({ from: lr.from + d, to: lr.to + d }); e.preventDefault(); }
       else if (k === "+" || k === "=" || k === "-") { var f = k === "-" ? 1.25 : 0.8, mid = (lr.from + lr.to) / 2, h = (lr.to - lr.from) / 2 * f; ts.setVisibleLogicalRange({ from: mid - h, to: mid + h }); }
@@ -2469,6 +2435,12 @@
       live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; },
       del: del, lastPrice: lastPrice, kindLabel: function (k) { return KIND_LABEL[k] || k; }, off: function () { return OFF; },
       utcDrawing: function (d) { return shiftDrawing(d, -OFF); }, addHLine: addHLine, showAt: showAt,
+      showSetup: showSetup, fmtNet: fmtNet, pasteSetups: function () { pasteSetups(); },
+      redrawSetup: function (s) {                     // a rewritten setups file: redraw it where it is
+        cells.forEach(function (c) {
+          if (c.setup && c.setup.id === s.id && c.setup._file === s._file && (c.setup.symbol || "") === (s.symbol || "")) { c.setup = s; c.drawSetup(); }
+        });
+      },
       lists: function () { return WL && WL.listNames ? WL.listNames() : []; } };
   }
   /** /api/symbols again: a symbol priceData has just added gets its chart (round 5 Phase 5). SYMS changes in place
@@ -2492,6 +2464,7 @@
       DESK = window.ChartLabDesk.install(deskContext());
       WL = window.ChartLabWatch.install(deskContext());
       AL = window.ChartLabAlerts.install(deskContext());
+      SU = window.ChartLabSetups.install(deskContext());
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
       LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
@@ -2515,7 +2488,7 @@
       buildTools(); buildSide(); bind(); DESK.start(); buildGrid(); paintMax(); paintFavBar(); paintSave();
       if (QS.get("symbol") && QS.get("t") && isFinite(+QS.get("t")) && cells[0]) cells[0].load(+QS.get("t"));   // an alert message's link
       WL.load().then(function () { paintWatch(); }).catch(function (e) { toast("watchlist: " + e.message, true); });
-      AL.start();
+      AL.start(); SU.start();
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
@@ -2567,8 +2540,9 @@
     practiceAt: function () { return PR ? PR.at : null; },
     cells: function () { return cells; }, state: function () { return S; }, setTZ: setTZ, pickSymbol: pickSymbol,
     setLayout: function (k) { S.layout = k; buildGrid(); }, addIndicator: function (id) { addIndicator(activeCell(), id); }, replayTo: replayTo, replayStep: replayStep, replayExit: replayExit,
-    openSetups: openSetupFile, showSetupAt: showSetupAt, arm: arm, exportStatic: function () { return exportStatic(true); },
-    setups: function () { return SETUPS; }, idle: function () {
+    openSetups: openSetupFile, showSetupAt: function (k) { return SU ? SU.show(k) : null; }, arm: arm, exportStatic: function () { return exportStatic(true); },
+    setups: function () { return SU ? SU.state() : { name: null, list: [], cur: -1 }; },
+    setupsUi: function () { return SU ? SU.debug() : null; }, idle: function () {
       return new Promise(function (res) { (function w() { if (cells.length && cells.every(function (c) { return c.busy <= 0 && !c.paging; }) && !(R && (R.stepping || R.scrubBusy)) && !(PR && PR.walking)) setTimeout(res, 120); else setTimeout(w, 60); })(); });
     }
   };

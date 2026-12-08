@@ -42,6 +42,9 @@ same UTC instant** to 0.79 % of the bar range (XAUUSD, 9,905 buckets); in the we
 US and EU DST calendars disagree it is 0.69 % off against 20.0 % for the EU rule (GBPUSD);
 and every converted D1 bar of all 9 symbols (~2,000 each) opens at exactly 17:00 New York.
 `tests/test_sources.py` re-runs all three.
+A single time handed in (a setup row, a trade, a zone) takes a scalar path without pandas since v0.14.0
+(publishing 5,000 FTMO-clock setup rows: 10.9 s -> 0.19 s); the same file proves it equal to the vectorised rule on
+every 15-minute label 2019-2027 and every minute around each switch.
 BTCUSD trades through the switch weekends, so its few switch-hour bars that land on one UTC
 stamp are merged (counted in `df.attrs['utc_conversion']`), never dropped.
 
@@ -92,7 +95,7 @@ refused, and a frame already converted to UTC is never converted twice.
   positions — and `now`, where they belong under the current scales);
   `window.ChartLab.setTF("H1")` switches timeframe; `window.ChartLab.frame()` resolves after the next paint.
 
-## Workstation: a local TradingView-style desk (v0.12.0)
+## Workstation: a local TradingView-style desk (v0.14.0)
 
 ```bash
 python run.py serve --open          # http://127.0.0.1:8765/ ; --port, --workspace, --root (priceData)
@@ -137,7 +140,7 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 | **Saving** (v0.8.0) | drawings, the layout and practice journals save themselves. Every change is also kept in this browser at once, until the server confirms it. A failed save is retried by itself (2, 5, 10 s). The status-bar badge shows **✓ Saved / Saving… / ⚠ Not saved**; click it to retry. The page saves when the tab is hidden or closed. Closing a tab that still holds an unsaved change asks first. A change the server never got (a tab closed mid-save, the server stopped) comes back when the page opens again in the same window, and is saved. If the file changed meanwhile, the banner below offers the choice. |
 | **Favourite tools** (v0.8.0) | a floating bar (drag it by its grip) with only your favourite tools. It starts with the essentials: trend line, horizontal line, horizontal ray, vertical line, rectangle, fib retracement, long / short position, text and price range. The ☆ / ★ beside every tool in the tool menus adds or removes it. The ★ button in the tool strip shows or hides the bar; right-click it for the list or "Back to the essentials". Kept in `layout.json` (`favTools`). |
 | **Two windows, one symbol** | drawings are saved with the revision they were loaded at. If another window, browser or script saved that symbol's drawings since, the save is refused (409) and a banner offers **Keep mine / Load theirs / Merge both**; nothing is lost silently. While a window edits a symbol's drawings, the others show a notice on that symbol's charts. |
-| **Setups** | `workspace/setups/<name>.json` = `{"clock", "symbol", "timeframe", "rows": [...]}` with the same row keys as `run.py rows` (the clock is required), or **Paste**. Click a setup: the chart goes to its symbol, timeframe and window and shows its zone, position and entry / exit marks; `[` and `]` step through. Link: `/?setups=<name>&setup=<id>`. |
+| **Setups** (v0.14.0) | a system publishes its setups with one call, `setups_io.publish(system, study, rows, clock=..., symbol=..., timeframe=...)` (or `python run.py publish-setups`), into `workspace/setups/<system>/<date>_<study>.json`; the guideline is **`docs/SETUPS_GUIDE.md`**. Every row gets the page's own checks first: a bad row is refused by name and nothing is written; the write is atomic. The tab groups by system, then study (newest first), then symbol (chips with counts); filters by side, result, your mark and date; ↑ / ↓ (the list focused) or `[` `]` step through what is shown, and the chart goes to each setup's symbol and timeframe with its zone, entry, SL, TP and exit. A new or rewritten file shows within 3 s without a reload (a rewritten open file keeps your place and redraws the setup). ✓ ✗ ? marks and a note per setup are saved beside the file (`<file>.review.json`, with a revision: two windows' marks are merged), so a re-run keeps them. 200 rows are drawn at a time, so a 5,000-row file opens at once. Old flat files (`workspace/setups/<name>.json`) and **Paste** still work. Link: `/?setups=<system>/<date>_<study>&setup=<id>`. |
 | **Watchlist** (v0.11.0) | your lists (`workspace/watchlists.json`), several of them, with sections; the first holds the 13 core symbols. **+** searches every symbol FTMO offers, grouped by FTMO's folders (the live layer's catalogue). ✕, Delete or right-click removes a row; drag to reorder; ↑ / ↓ walk the list and switch the chart. Last, change, change % and, in live mode, the spread in pips (display only). ● live, ○ not live, ⚠ not in priceData (no chart until priceData adds it: FTMO prices come from priceData only), ⊘ no longer listed by FTMO. **Live data only for what you look at**: the live layer syncs the active list + the open charts + the symbols with active alerts (it was every symbol); a symbol added is caught up with no missing minute. |
 | **Add to priceData** (v0.12.0) | a ⚠ row's card has **Add to priceData**: ChartLab asks priceData (`price_data/additions.py`) and priceData's own job (`scripts/add_symbol.py`) does the work: it waits until the FTMO terminal is closed (it never closes one), downloads the symbol from 2019, checks every bar (the same gates and cleaning as priceData's 33) and verifies it again in a second session. The row shows ⬇ and the step (queued, waiting for the FTMO terminal to close, downloading from 2019, checking every bar, ...); **Cancel** while it has not started; the reason when priceData refuses (FX, metals and USD index CFDs only) or a check fails. When it is built the row gets its chart, with no restart. While priceData works, the banner, the popup and the launcher say **keep the FTMO terminal closed until it finishes** and offer no button to open it; the live layer shows **PAUSED**. A new symbol's costs are prepared for review, not adopted: until a person adopts them, the position tool, practice trades and `/api/costs` say **no FTMO cost model yet** and quote no cost (priceData `docs/ADD_SYMBOL.md`). |
 | **Desk** (v0.10.0) | **timeframe box** (▾, or type a digit on a chart): `90`, `4h`, `2d`, `3w`, `3mn`, `1y`, MT5 names; recent custom ones kept; ☆ makes a timeframe a **favourite** on the top bar. **Symbol search** as you type (or type a letter on a chart). **Date range** in the status bar: 1D 5D 1M 3M 6M YTD 1Y 5Y All. **Countdown** to the bar's close under the last-price label of every live chart. **Data window** (side panel, Data): the bar and every indicator value under the crosshair. **Focus** (Shift+F or ⛶): only the charts; the top bar slides in from the top edge; Esc leaves; full screen only if Settings say so. |
@@ -145,13 +148,13 @@ are; the workstation can freeze a chart into one (**Export**). Plan, library ben
 
 Keys: **Alt+G** go to a date · **Alt+R** latest bars · **Esc** cursor · **Del** remove the selected drawing · **Ctrl+Z / Ctrl+Y**
 · **/** indicators · **Shift+R** replay · **Space** play / pause · **Shift+→** step · **Shift+B / Shift+S** practice buy / sell
-· **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups · **← →** pan · **+ −** zoom · tools: **Alt+T** trend
+· **Alt+A** alert · **Alt+Enter** maximise · **[ ]** setups (**↑ ↓** in the Setups list) · **← →** pan · **+ −** zoom · tools: **Alt+T** trend
 line, **Alt+H** horizontal line, **Alt+J** horizontal ray, **Alt+V** vertical line, **Alt+F** fib retracement,
 **Alt+Shift+R** rectangle · **a digit** the timeframe box · **a letter** symbol search · **Shift+F** Focus.
 
 API (JSON, times in UTC epoch seconds; HTTP/1.1 keep-alive): `GET /api/symbols`, `/api/bars?symbol&tf[&before|&after][&limit][&pre_clean=1][&fmt=bin]`,
 `/api/range`, `/api/bins` (replay; `heads`: each bin's part before the window), `/api/notes`, `/api/costs?symbol[&price]`, `GET|PUT /api/drawings/<SYMBOL>`,
-`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist; live: `bid`, `ask`, `sp`), `GET|PUT /api/watchlists` (a stale `base` gets 409), `GET /api/catalog` (FTMO's symbols + what priceData holds + what is live + what priceData is adding), `GET /api/pricedata/additions` (priceData's requests, its job, the "keep the terminal closed" text), `POST /api/pricedata/add|cancel` (`{symbol}`; 400 with priceData's reason, 501 for a priceData without the add job), `GET /api/setups`, `/api/setups/<name>`, `POST /api/setups/parse`, `/api/export`, `GET|POST
+`GET|PUT /api/layout`, `GET /api/live?symbol&tf[&after]` (live mode: the complete bars after `after`, the bar forming, the tick, the layer's status), `GET /api/quotes` (the watchlist; live: `bid`, `ask`, `sp`), `GET|PUT /api/watchlists` (a stale `base` gets 409), `GET /api/catalog` (FTMO's symbols + what priceData holds + what is live + what priceData is adding), `GET /api/pricedata/additions` (priceData's requests, its job, the "keep the terminal closed" text), `POST /api/pricedata/add|cancel` (`{symbol}`; 400 with priceData's reason, 501 for a priceData without the add job), `GET /api/setups` (the inbox: systems, studies, a `stamp` that changes with any file), `/api/setups/<system>/<date>_<study>`, `GET|PUT /api/setup-review?name=` (a stale `base` gets 409), `POST /api/setups/parse`, `/api/export`, `GET|POST
 /api/alerts`, `POST /api/terminal/open` (live mode: start the FTMO terminal; 409 while priceData needs it closed), `PUT|DELETE /api/alerts/<id>` (an edit re-arms it), `POST /api/alerts/<id>/clone`, `POST /api/alerts/bulk` (`{action, ids}`), `GET /api/alerts/events?since`, `GET /api/alerts/log?before&limit&q&symbol&alert&failed`, `POST /api/alerts/resend` (`{seq, channels}`), `GET /api/alerts/distance`, `GET /api/alerts/meta`, `GET|PUT /api/alerts/config`, `POST
 /api/alerts/check|test|chats`, `GET /api/practice`, `GET|PUT /api/practice/<name>`. A drawings PUT may carry `base` (the
 revision it was loaded at): a stale one gets 409 with the saved drawings. `&fmt=bin` on `/api/bars`, `/api/range` and `/api/bins` answers in binary (`feeds.pack_binary`: a uint32 header length, a JSON header naming the arrays, then little-endian float64 arrays; `core.js decodeBin` reads it): the same numbers, about 15 times faster for 100,000 bars. Converted frames are cached in `workspace/cache/frames/` (checked against their source files on every use; delete the folder at any time). The workspace
@@ -317,6 +320,8 @@ or in Python: `setups.setups_from_rows(rows, "M15", clock="ftmo", symbol="EURUSD
 `setups.render_pages(df, found, out_dir, symbol="EURUSD", extra_frames={...}, tz="MYT")`.
 `--clock` (`ftmo` = your rows are in FTMO server time, `utc`, `myt`) is required.
 
+For the Workstation's **Setups** tab, publish the same rows into its inbox instead: `setups_io.publish(system, study, rows, clock=..., symbol=..., timeframe=...)` or `python run.py publish-setups ...` (the guideline: `docs/SETUPS_GUIDE.md`).
+
 | key (aliases) | | |
 |---|---|---|
 | `dir` (`direction`, `side`) | required | `long`/`short`, `1`/`-1`, `buy`/`sell` |
@@ -400,11 +405,13 @@ chartlab/
 ├── assets/
 │   ├── viewer.html                 # TradingView-style viewer template (static pages)
 │   ├── lightweight-charts...js     # vendored charting library (v4.2.0, static pages)
-│   └── workstation/                # the workstation page: index.html, app.js, core.js, ws.css, lib/ (v5.3.0 + drawing)
+│   └── workstation/                # the workstation page: index.html, app.js, core.js, desk.js, watch.js, alerts.js,
+│                                   #   setups.js, ws.css, lib/ (v5.3.0 + drawing)
 ├── AGENTS.md / NEXT-SESSION.md     # where to start / the current state and handover
 ├── docs/
 │   ├── CHART_SPEC.md               # full JSON schema reference
 │   ├── AI_INTEGRATION.md           # how to wire it into another system
+│   ├── SETUPS_GUIDE.md             # how any system publishes setups for the Workstation's Setups tab
 │   ├── WORKSTATION_PLAN.md         # the workstation: plan, library benchmark, status per round
 │   ├── REVIEW_NAVIGATION.md        # setup-page review navigation
 │   └── history/                    # superseded handovers and notes
@@ -419,6 +426,7 @@ chartlab/
 │   ├── test_workstation_page.py    # the workstation in headless Edge: replay cut test, drawings, setups, export
 │   ├── test_alerts.py              # alert rules, engine vs brute force on real bars, fake senders
 │   ├── test_round5_alerts.py       # v0.13.0: new conditions vs brute force, cut tests, delivery, the page
+│   ├── test_round5_setups.py       # v0.14.0: publish, refusals, clocks vs zoneinfo, inbox, review 409, CLI, page
 │   ├── test_live_feed.py           # live mode: splice = native bars, forming bar, touch timing + arming, page
 │   ├── test_live_resume.py         # terminal closed / back: popup, open, late bars for alerts, page banner + reload
 │   ├── test_saves_favourites.py    # the page: failed save kept + retried, restore, leave warning, favourite tools, keys
@@ -429,6 +437,7 @@ chartlab/
 ├── pricedata.py        # FTMO priceData loader (strict, UTC, clean years) + manifest verdict + costs + build_spec
 ├── export.py           # frames -> spec blocks (priceData / lowercase / bid_ columns)
 ├── setups.py           # setup finders, rows-from-any-system, per-setup pages + catalog
+├── setups_io.py        # the Workstation's setups inbox: publish (checks + atomic write), listing, review files
 ├── cli.py              # the `python run.py ...` entry point
 ├── config.py           # dataclass configs (legacy costs from priceData, backtest, data paths)
 ├── dukascopy.py        # legacy: M1 tick download + bi5 decode
@@ -534,14 +543,17 @@ the banner with no button, the row getting its chart, an FTMO-named row renamed 
 
 `test_round5_alerts.py` (v0.13.0) checks the new alerts on priceData's real bars (pinned to 2026-12-01): `indicators.py` equals `core.js` on the same bars (node, 63 lines); every new condition equals an independent brute-force walk (indicator crosses on H1 / H4 / D1, moves in pips and %, the D1 / W1 / MN levels from New York time, multi-condition, a rectangle's time span, the watchlist rule per symbol); **no look-ahead**: the data cut at T gives the same fires up to T (at every fire's bar end, a minute before it and at server midnights), and three planted leaks are each caught (power shown); arming mid-bar and the D1 close by the clock, each with a planted control; edits, clones, the log's rotation and paging; delivery against a local fake (backoff over a restart, give-up, digest, quiet hours, re-send, the stop / gap messages); the API; and the page in headless Edge (every kind made in the dialog, edit, search / sort / distance, bulk, drag to move, right-click, **+**, Alt+A, the card's Show on chart, the Log and Re-send, the link opening the chart at the bar, a burst as one card and one sound).
 
-Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [alerts]` prints the timings in `CHANGELOG.md` 0.9.0 to 0.13.0.
+`test_round5_setups.py` (v0.14.0) checks the setups inbox: the published file, its path (the Malaysian day) and meta; every refusal named by row and id with nothing written; numpy / pandas values; FTMO times reaching the page as an independent New-York-time + 7 h reference gives them across both 2026 DST switches; the atomic write (a failed write keeps the old file and leaves no temp file; a reader polling through 40 re-publishes only ever reads a whole file); the listing (grouping, old flat files, review / temp / dot files skipped, a damaged file reported, the stamp moving only on a change, a poll reading no file); names that would leave the inbox (400); the review's revision and 409, kept over a re-run; the CLI; and the page in headless Edge (grouping, a file appearing without a reload, chips and every filter equal to Python's count, ↑ / ↓ and `]` moving the chart, marks and a note kept over a reload and a re-publish, two windows' marks merged after a 409, 200 rows at a time, an idle page reading no file again, a failed save retried after 5 s instead of in a loop, a damaged rewrite read once and a passing failure tried again; two writers of one study at once).
 
-The whole suite (400 tests) takes about 7.5 minutes.
+Speed: `python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [alerts] [setups]` prints the timings in `CHANGELOG.md` 0.9.0 to 0.14.0.
+
+The whole suite (420 tests) takes about 8 minutes.
 
 ## Documentation
 
 - `docs/CHART_SPEC.md` — every field of the JSON spec.
 - `docs/AI_INTEGRATION.md` — the minimal contract for other systems/AIs.
+- `docs/SETUPS_GUIDE.md` — how any system publishes setups for the Workstation's Setups tab.
 - `docs/WORKSTATION_PLAN.md` — the workstation: why, the library benchmark, phases and status.
 - `NEXT-SESSION.md` — the current state, next steps, owner questions; `AGENTS.md` — where an agent starts.
 - `docs/history/` — superseded handovers and to-do lists.

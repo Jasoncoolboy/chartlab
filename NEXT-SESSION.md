@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-6 DONE (v0.8.1 to v0.13.0), Phase 7 NEXT
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-7 DONE (v0.8.1 to v0.14.0)
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -86,9 +86,13 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     a job; `make_root`'s default cut depended on the weekday of priceData's data end (now a Friday close).
   - [x] A scheduled priceData refresh ran 15:00-~15:30 (engulfingCore `forward/daily_refresh.py`): nothing it imports
     was edited before it ended; its record is priceData commit `64cfc39` in PR #4.
-  - [ ] ⛔ NOT RUN: a REAL addition. It needs the owner present with the FTMO terminal closed (ROUND5_PLAN §6). Then:
-    `python scripts\add_symbol.py <FTMO name>` in priceData (or the card's button), watch `--status`, record its
-    timings in ROUND5_PLAN §10 and priceData `docs/ADD_SYMBOL.md`, review its `costs_prepared.md` and adopt by hand.
+  - [x] **The first REAL addition: US100, 2026-12-09 03:03 -> 03:44 MYT (the owner chose it and closed the
+    terminal): BUILT**, clean from 2022-01-01, every gate passed. Timings and the terminal hang: ROUND5_PLAN §10 "The
+    first real addition"; priceData `docs/ADD_SYMBOL.md` "The first real run".
+  - [ ] **The owner adopts US100's costs by hand** (priceData `docs/ADD_SYMBOL.md` "After an addition"; the draft
+    `data/additions/US100/20261209_030321/costs_prepared.md`). Until then ChartLab says "no FTMO cost model yet".
+  - [ ] **The owner's go wanted: the terminal hang on exit** (journal `stopped with 0`, the process alive; the dump
+    launcher waits without limit, and so does the daily refresh). Proposal in priceData `docs/ADD_SYMBOL.md`.
 - [x] **Phase 6 (v0.13.0), alerts (2026-12-08), branch `round5-phase6` (from main), PR #12, tag v0.13.0.** Owner 2026-12-08:
   "continue next phase"; also: the 06:30 question = the owner closes the terminal before it now and then (the refresh
   stays); the first real addition waits for the owner to name the symbol and close the terminal ("as suggested"); tags
@@ -140,7 +144,24 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
     `python tests/bench_round5.py alerts`; docs (README, CHANGELOG 0.13.0, ROUND5_PLAN §10, AGENTS, CLAUDE.md); PR,
     merge, tag v0.13.0.
   - Not built: a chart snapshot sent with the message (§4.4 C, "optionally"): the server would need a browser.
-- [ ] **Phase 7 (v0.14.0), setups guideline: NEXT** (ROUND5_PLAN §4.6), branch `round5-phase7` from main.
+- [x] **Phase 7 (v0.14.0), setups guideline (2026-12-09), branch `round5-phase7` (from main), PR #13, tag v0.14.0.**
+  Owner 2026-12-09: "yes start phase 7" (with the edit to the global notes). Results and timings: ROUND5_PLAN §10
+  "Phase 7"; CHANGELOG 0.14.0; the guideline `docs/SETUPS_GUIDE.md`.
+  - [x] `setups_io.py`: `publish` (the page's checks on the very text written, refusals by row and id, nothing
+    written; numpy / pandas values; atomic), `check`, `Inbox` (listing cached by mtime + size, `stamp`, `resolve`
+    refusing names that leave the inbox, the review file with a revision). The file day is the MALAYSIAN day of
+    `generated_at`. CLI `python run.py publish-setups` (the flags name the run over a reused file's meta).
+  - [x] server: `GET /api/setups` (inbox), `/api/setups/<system>/<name>`, `GET|PUT /api/setup-review?name=` (409).
+  - [x] page module `assets/workstation/setups.js` (out of app.js): systems / studies / symbol chips, filters, ↑ ↓
+    and [ ], live listing (3 s open / 15 s idle), in-place reload of a rewritten file (chart redrawn), marks + notes
+    with a 409 merge, a failed save retried every 5 s, 200 rows at a time.
+  - [x] tests `tests/test_round5_setups.py` (17); bench `python tests/bench_round5.py setups`; screenshots looked at
+    (three layout faults at the panel's 260 px fixed).
+  - [x] a review pass before the PR (ROUND5_PLAN §10 "Phase 7"): NaT, device names, a non-numeric review base, two
+    writers, the damaged-file retry rule, and the FTMO conversion speed (`sources.to_utc_epoch` scalar path: 5,000
+    FTMO rows 10.9 s -> 0.19 s to publish; proven equal to `ftmo_server_to_utc` in `tests/test_sources.py`).
+  - [x] pointers: global notes (ChartLab section), `docs/AI_INTEGRATION.md`, engulfingCore `CLAUDE.md` (its commit
+    `6b3ea656`, that file only; its other uncommitted work left alone).
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):
