@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-09
+
+Round 5, Phase 6: alerts (plan §4.4 A to C, request 10). Owner, 2026-12-08: "continue next phase". The server still
+judges every alert on priceData's M1 BID bars (with `--live`, the live layer: display and alerts only). Data integrity:
+`tests/test_round5_alerts.py`. Every new condition equals an independent brute-force walk on real bars pinned at
+2026-12-01. Cutting the data at T gives the same fires up to T, and three planted leaks are each caught. Arming
+mid-bar and a D1 bar closed by the clock are each checked with a planted control.
+
+| measured on this PC, 2026-12-08 (`python tests/bench_round5.py alerts`, EURUSD and 6 symbols, real priceData bars) | time |
+|---|---|
+| one engine pass with 146 alerts and nothing new (100 levels, 20 zones, 16 indicator alerts on M15 to D1, the D1 / W1 / MN levels, a move, 2 watchlist alerts on 6 symbols, a reminder): every 15 s, every second live | 3.6 ms |
+| the same pass cold, once per start (the frames read and the indicators computed first; frames are read outside the store lock) | 3.0 s |
+| the distance snapshot (the page asks every 2 s live, 10 s otherwise) | 3.6 ms |
+| a catch-up pass: 300 alerts over 2,000 M1 bars, 10,697 fires, each one logged (one append and one settings read per pass) | 664 ms |
+| the Log over those 10,697 lines: the newest 100 / a page from the middle / a search with "failed only" | 0.07 / 0.49 / 9.4 ms |
+| an alert edited (validated, saved atomically) | 3.0 ms |
+| ChartLab's whole suite (400 tests, the page tests in headless Edge included) | 7 min 20 s |
+
+### Added
+
+- **Alert manager** (`assets/workstation/alerts.js`, the page's alert module, moved out of `app.js`):
+  - edit an alert in the create dialog, filled in; a changed condition, level, timeframe, trigger or scope arms it
+    again;
+  - clone; pause, resume or delete the ones shown; delete the triggered ones;
+  - search, filter by status and symbol, sort by newest, name, last fired or distance;
+  - the live distance to the trigger, "12.4 pips away ↑" (`/api/alerts/distance`: every 2 s live, 10 s otherwise, only
+    while the list or a period line needs it).
+- **Log** tab: every fired alert from `events.jsonl` (rotated at 5 MB, one old file kept). Each channel's result,
+  search, "failed only", paging and **Re-send** (`/api/alerts/log`, `/api/alerts/resend`).
+- **On the chart:**
+  - every alert is a dashed line or zone with a bell on the price axis; a zone is drawn only over its own time span
+    when it has one, and a previous-period level at its current value;
+  - drag a level alert to move it (armed again); right-click near it to edit, pause or delete;
+  - a **+** at the crosshair next to the price axis adds an alert or a horizontal line there;
+  - **Alt+A** opens the dialog at the crosshair's price.
+- **New conditions** (`alerts.py`). The indicator maths is in `indicators.py`, equal to `core.js` (checked through
+  node on real bars):
+  - indicators: price crossing a line, a line crossing a value, or two lines crossing, judged when a chosen TF's bar
+    closes. The lines are SMA, EMA, WMA, Bollinger, Donchian, RSI, MACD, ATR, Stochastic and volume;
+  - a move: up, down or either by X pips or X % within N minutes, intrabar;
+  - previous-period levels: the last D1 / W1 / MN high, low, close or mid, or the period's open;
+  - a time reminder: once, or daily at a time in a zone on chosen weekdays;
+  - up to 3 conditions together on one bar of a TF;
+  - a rectangle within its own time span (inside, outside, enter, exit), a fib level, a long / short position's entry,
+    stop or target;
+  - an hours-and-weekdays schedule per alert;
+  - W1 / MN bar closes.
+- **Watchlist alerts**: one rule over every symbol of a list (a previous-period level, an indicator, a move or several
+  conditions), with state per symbol. They fire once per symbol and period by default. A list's symbols join the live
+  set.
+- **Messages:**
+  - placeholders `{{symbol}} {{tf}} {{price}} {{close}} {{high}} {{low}} {{level}} {{time}} {{name}} {{cond}}
+    {{list}} {{link}}`;
+  - presets (a message and its channels);
+  - the webhook format "message": the body is the message, sent as JSON when it parses;
+  - a link to the chart at the bar. The page opens at `?symbol&tf&t`.
+- **Delivery:**
+  - an outbox on disk (`workspace/alerts/outbox.json`) that survives a restart;
+  - a failed send is retried after 5 s, 30 s, 2, 10 and 30 min, then given up (the log says so);
+  - 3 or more messages due at once on Telegram or e-mail go as one digest;
+  - quiet hours per channel (the page still shows and logs the alert);
+  - "ChartLab stopped" on a clean stop, "was not running from A to B" after a gap, and an optional daily heartbeat.
+- **Fired alerts on the page:** four sounds and "repeat until dismissed". A card per fired alert has **Show on chart**,
+  which opens M5 at the bar for an M1 alert. Three or more fired at once (a refresh delivering hours of bars, a
+  watchlist rule at a new day) are one card, one sound and one desktop notification, as the server's digest. The card
+  lists the newest five with **Show** and opens the **Log** for the rest.
+
+### Changed
+
+- The engine times a whole pass by one clock (`check(now)`: detection, LATE and the outbox). It reads the settings
+  once per pass and appends a pass's events in one write: a catch-up of 4,434 fires went from 3.0 s to 0.15 s.
+- `feeds.py`: `bin_open` / `bar_end`, and `complete_frames` (the engine sees complete bars only).
+- `tests/test_alerts.py`: W1 / MN bar-close alerts are allowed now; the bad-request case uses the timeframe X9.
+
+### Fixed
+
+- `feeds.py`: a damaged frame-cache file left its handle open until garbage collection, because `np.load` opened it
+  and did not close it on a `BadZipFile`. The suite showed it as a `ResourceWarning`. The cache now opens the file
+  itself. Control: the damaged-cache test shows the warning without the fix and none with it.
+
+### Not built
+
+- §4.4 C's optional chart snapshot in Telegram messages. The server would need a browser to draw one.
+
 ## [0.12.0] - 2026-12-08
 
 Round 5, Phase 5: adding a symbol through priceData (plan §4.1, P-2 to P-4). Owner, 2026-12-07: "a symbol priceData

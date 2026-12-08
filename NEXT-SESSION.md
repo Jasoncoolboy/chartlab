@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-5 DONE (v0.8.1 to v0.12.0), Phase 6 next
+## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-6 DONE (v0.8.1 to v0.13.0), Phase 7 NEXT
 
 **Owner (2026-12-07):**
 - Review every code file for best practice and efficiency.
@@ -87,9 +87,60 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   - [x] A scheduled priceData refresh ran 15:00-~15:30 (engulfingCore `forward/daily_refresh.py`): nothing it imports
     was edited before it ended; its record is priceData commit `64cfc39` in PR #4.
   - [ ] ⛔ NOT RUN: a REAL addition. It needs the owner present with the FTMO terminal closed (ROUND5_PLAN §6). Then:
-    `python scriptsdd_symbol.py <FTMO name>` in priceData (or the card's button), watch `--status`, record its
+    `python scripts\add_symbol.py <FTMO name>` in priceData (or the card's button), watch `--status`, record its
     timings in ROUND5_PLAN §10 and priceData `docs/ADD_SYMBOL.md`, review its `costs_prepared.md` and adopt by hand.
-- [ ] Phase 6 (v0.13.0), alerts. Phase 7 (v0.14.0), setups guideline.
+- [x] **Phase 6 (v0.13.0), alerts (2026-12-08), branch `round5-phase6` (from main), PR #12, tag v0.13.0.** Owner 2026-12-08:
+  "continue next phase"; also: the 06:30 question = the owner closes the terminal before it now and then (the refresh
+  stays); the first real addition waits for the owner to name the symbol and close the terminal ("as suggested"); tags
+  "if it helps for clean code sure": v0.4.1-v0.12.0 tagged on their merge commits and pushed (annotated, "ChartLab
+  X.Y.Z (date)"); from now on each phase's merge commit gets its tag. Build list (ROUND5_PLAN §4.4, Q8 default):
+  - Progress 2026-12-08 (server side written, old suites green: test_alerts + test_live_feed + test_live_resume = 43):
+    `indicators.py` (core.js port, 22/22 lines bit-for-bit vs node on EURUSD H1 / XAUUSD M15 / GBPJPY M1);
+    `alerts.py` rewritten (families m1 / bar / time; per-symbol state `per` for watchlist alerts; outbox, digest,
+    quiet hours, heartbeat, gap / stop messages, Log, clone, bulk, resend, distance, meta); `feeds.py`
+    `bin_open` / `bar_end` + `complete_frames`; `server.py` routes clone / bulk / log / resend / distance / meta, the
+    live set includes watchlist-alert symbols, `engine.link_base`. W1 / MN bar-close alerts now allowed (test_alerts'
+    bad-request case changed to tf X9).
+  - Progress 2026-12-08 (2): `tests/test_round5_alerts.py` written, 35 tests green (with the 3 old suites: 78 pass,
+    ~90 s). Engine = brute force on real bars (data pinned at 2026-12-01; the reference computes the FTMO day with
+    zoneinfo, not sources.py); cut tests at fire bars + server midnights find 0 mismatches and catch each planted
+    leak (indicator 1 bar ahead, today's D1 high, a move window 5 min ahead). Fixed on the way: the engine now
+    times detection / LATE / the outbox by the pass's `now` (`_clock()`), and a pass writes its events in one
+    append with the settings read once (`_cfg()`, `_dispatch_all`): 4,434 fires 3.0 s -> 0.15 s; the move cut test
+    342 s -> 4 s.
+  - Progress 2026-12-08 (3), DONE: the page module `assets/workstation/alerts.js` (app.js keeps thin hooks; the old
+    DOM ids kept, so `test_workstation_page` test_13 passes unchanged) + 4 page tests in headless Edge (every kind
+    from the dialog, edit re-arms, search / sort by distance, bulk, drag re-arms, right-click, +, Alt+A, card ->
+    Show on chart, Log + Re-send to a local fake, the `?symbol&tf&t` link). Screenshots looked at; fixed a doubled
+    label, a stretched checkbox, the quiet-hours switch reading "no". Also: `feeds._Frame.load` opens the cache
+    file itself (np.load left a damaged file's handle open; the suite's ResourceWarning). Bench: CHANGELOG 0.13.0.
+    Full suite: 400 pass in 7 min 20 s.
+  - [x] A1 one validator for create and edit (`alerts.normalize`); an edit of the condition / geometry / timeframe /
+    trigger / scope re-arms; clone; bulk pause / resume / delete / delete triggered.
+  - [x] A2 the list: search, filter (status, symbol), sort (newest, name, last fired, distance), live distance in pips.
+  - [x] A3 Log: every fired alert from `events.jsonl` (rotated), each channel's result, filter, re-send.
+  - [x] A4 on the chart: drag an alert line (re-arms), right-click near it (edit / pause / delete), "+" on the price
+    axis at the crosshair (alert / horizontal line), Alt+A at the crosshair price.
+  - [x] A5 placeholders `{{symbol}} {{tf}} {{price}} {{level}} {{time}} {{name}}` (+ cond, bar, link) in the message and
+    the webhook body; presets (message + channels); webhook format "message" (the body is the message, JSON if it parses).
+  - [x] A6 sounds, "repeat until dismissed", a toast with "Show on chart".
+  - [x] B1 indicator alerts (price x line, line x value, line x line) at the close of a chosen TF bar; `indicators.py`
+    = core.js maths, parity test through node on real bars.
+  - [x] B2 move: up / down / either by X pips or X % within N minutes, intrabar.
+  - [x] B3 time: once, or daily at HH:MM in a zone, chosen weekdays.
+  - [x] B4 period levels (previous D1 / W1 / MN high, low, close; the period's open): one symbol or a whole watchlist.
+  - [x] B5 schedule per alert (hours + weekdays); quiet hours per channel (the app still logs).
+  - [x] B6 rectangle: only within its own time span; inside / outside. B7 fib level, position entry / stop / target.
+  - [x] B8 multi-condition: up to 3, all true on the same bar of one TF at its close.
+  - [x] C1 outbox on disk (survives a restart), retries back off, a burst becomes one digest.
+  - [x] C2 a link to the chart at the bar in each message; the page opens at `?symbol&tf&t`.
+  - [x] C3 "ChartLab stopped" on a clean stop, "was not running from A to B" on start, optional daily heartbeat.
+  - [x] §3.3: config cached by mtime, `events.jsonl` rotation, frames read outside the store lock.
+  - [x] page module `assets/workstation/alerts.js` (moved out of app.js); tests `tests/test_round5_alerts.py`; bench
+    `python tests/bench_round5.py alerts`; docs (README, CHANGELOG 0.13.0, ROUND5_PLAN §10, AGENTS, CLAUDE.md); PR,
+    merge, tag v0.13.0.
+  - Not built: a chart snapshot sent with the message (§4.4 C, "optionally"): the server would need a browser.
+- [ ] **Phase 7 (v0.14.0), setups guideline: NEXT** (ROUND5_PLAN §4.6), branch `round5-phase7` from main.
 - [ ] Keep this file and `docs/ROUND5_PLAN.md` current at every milestone.
 
 **Measured 2026-12-07** (for §3):
@@ -190,8 +241,9 @@ allowed for the test.
 
 ## Questions for the owner
 
-1. While the terminal stays open, the 06:30 refresh aborts (priceData unchanged) and the live layer grows (about
-   2 MB a month a symbol). Close the terminal before 06:30 now and then, or move the refresh time?
+1. ~~While the terminal stays open, the 06:30 refresh aborts (priceData unchanged) and the live layer grows (about
+   2 MB a month a symbol). Close the terminal before 06:30 now and then, or move the refresh time?~~ Answered
+   2026-12-08: the owner closes it before 06:30 now and then; the refresh time stays.
 2. Alerts made before v0.7.0 that sit in `workspace/alerts/alerts.json` have no arming time. They keep the old rule
    (bars from their `since`), and that is harmless once their creation minute is past. Re-create any you want armed.
 

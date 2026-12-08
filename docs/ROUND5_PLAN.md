@@ -537,6 +537,7 @@ pull request per phase, stacked; each version below is one phase.
 | 3 desk | 0.10.0 | `round5-phase3` | done, PR #9 |
 | 4 watchlist + live set | 0.11.0 | `round5-phase4` | done, PR #10 (priceData PR #3) |
 | 5 add a symbol through priceData | 0.12.0 | `round5-phase5` | done, PR #11 (priceData PR #4); no real addition run yet |
+| 6 alerts | 0.13.0 | `round5-phase6` | done, PR #12 |
 
 PRs #7 to #10 (and priceData #3) were merged into `main` / `master` on 2026-12-07; each phase from 5 on branches from
 `main` once the previous one is merged.
@@ -637,3 +638,48 @@ Not run: a REAL addition. It needs the owner present with the FTMO terminal clos
 | `pricedata.package()`, loaded | 0.001 ms |
 | `feed.symbols()`, first / again (the manifest unchanged) | 120 / 0.05 ms |
 | priceData's suite (138 tests, with the job end to end on a fake terminal) | 4 min 54 s |
+
+### Phase 6: alerts (v0.13.0)
+
+Built as planned in §4.4 (A manager, B conditions, C delivery), with these differences:
+- the page's alert code moved out of `app.js` into its own module, `assets/workstation/alerts.js` (as `desk.js` and
+  `watch.js`); `app.js` keeps thin hooks;
+- the indicator maths for alerts is a Python port of `core.js` (`indicators.py`). A node test compares the two on the
+  same real bars, line by line, so the engine and the chart cannot disagree;
+- "within N bars" for moves is "within N minutes" (the engine walks M1);
+- a watchlist alert keeps its state per symbol (armed, last fired, errors), and its symbols join the live set;
+- multi-condition alerts are judged at one TF's bar close, all conditions on the same bar (TradingView's way);
+- on the page, 3 or more alerts fired at once make one card, one sound and one desktop notification, as the server's
+  digest. Found from the bench's catch-up pass, which made 10,697 fires at once; before, each one had its own sound and
+  notification. Control in the test: 2 at once still give 2 cards and 2 sounds;
+- found and fixed on the way: the engine read the wall clock inside a pass, so in a test a D1 bar closed by the clock
+  was marked LATE. A pass now has one clock (`check(now)`). It also wrote each event and read the settings once per
+  fire: one config read and one log append per pass took a catch-up of 4,434 fires from 3.0 s to 0.15 s.
+
+Not built: the optional chart snapshot in Telegram messages (§4.4 C): the server would need a browser to draw one.
+
+Checks (`tests/test_round5_alerts.py`, real priceData bars pinned at 2026-12-01):
+- `indicators.py` = `core.js` through node on EURUSD H1, XAUUSD M15 and GBPJPY M1 (63 lines);
+- the engine = an independent brute-force walk for every new condition. The reference computes the FTMO day and week
+  from New York time with zoneinfo, not from `sources.py`;
+- no look-ahead: the data cut at T gives the same fires up to T, at every fire's bar end, one minute before it and at
+  server midnights (0 mismatches). Three planted leaks are each caught: an indicator one bar ahead, today's D1 high as
+  "yesterday's", and a move window 5 minutes ahead;
+- arming mid-bar and the D1 close by the clock, each against a planted control that fires early;
+- delivery against a local fake endpoint (no real message), with a fake clock: backoff over a restart, give-up,
+  digest, quiet hours, re-send, the stop and gap messages;
+- the page in headless Edge: every kind made in the dialog, edit, search / sort / distance, bulk, drag, right-click,
+  **+**, Alt+A, the card's Show on chart, the Log and Re-send, the link opening the chart at the bar, and a burst of
+  six (one card, one sound; control: two at once give two). Screenshots
+  were looked at; three faults found there were fixed (a label shown twice, a checkbox stretched across a row, the
+  quiet-hours switch reading "no").
+
+| measured on this PC, 2026-12-08 (`python tests/bench_round5.py alerts`, EURUSD and 6 symbols, real priceData bars) | time |
+|---|---|
+| one engine pass with 146 alerts and nothing new (100 levels, 20 zones, 16 indicator alerts on M15 to D1, the D1 / W1 / MN levels, a move, 2 watchlist alerts on 6 symbols, a reminder): every 15 s, every second live | 3.6 ms |
+| the same pass cold, once per start (the frames read and the indicators computed first; frames are read outside the store lock) | 3.0 s |
+| the distance snapshot (the page asks every 2 s live, 10 s otherwise) | 3.6 ms |
+| a catch-up pass: 300 alerts over 2,000 M1 bars, 10,697 fires, each one logged (one append and one settings read per pass) | 664 ms |
+| the Log over those 10,697 lines: the newest 100 / a page from the middle / a search with "failed only" | 0.07 / 0.49 / 9.4 ms |
+| an alert edited (validated, saved atomically) | 3.0 ms |
+| ChartLab's whole suite (400 tests, the page tests in headless Edge included) | 7 min 20 s |

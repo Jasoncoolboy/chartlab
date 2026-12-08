@@ -205,3 +205,23 @@ body.focus #top{position:fixed;left:0;right:0;top:0;z-index:71;transform:transla
 body.focus.peek #top{transform:none}
 body.focus #tools,body.focus #side,body.focus #status{display:none!important}
 .cell .cdown{position:absolute;z-index:6;color:#fff;font-size:11px;line-height:16px;text-align:center;pointer-events:none;font-variant-numeric:tabular-nums;border-radius:2px}
+/* round 5 Phase 6: alerts (alerts.js) */
+.al i.err{background:var(--down)}
+.al .dist{color:var(--text);white-space:nowrap}
+.altabs{display:flex;gap:2px;padding:0 8px 4px;border-bottom:1px solid var(--border)}
+.alfilt{display:flex;flex-wrap:wrap;gap:4px;padding:6px 8px;align-items:center}
+.alfilt input:not([type=checkbox]){flex:1;min-width:90px}
+.alfilt select{max-width:110px}
+.ev.lg .up{color:var(--up)}.ev.lg .dn{color:var(--down)}.ev.lg .wn{color:var(--warn)}
+#mBody .part{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:3px 0;border-bottom:1px dashed var(--border)}
+#mBody .part:empty{display:none}
+#mBody #aWhere{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center}
+.alCards{position:fixed;right:14px;bottom:34px;z-index:80;display:flex;flex-direction:column;gap:6px;width:320px;pointer-events:none}
+.alCard{pointer-events:auto;background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--warn);border-radius:6px;padding:6px 8px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
+.alCard .hd{display:flex;gap:6px;align-items:center}
+.alCard .x{cursor:pointer;color:var(--muted)}.alCard .x:hover{color:var(--text)}
+.alCard.ring{animation:alRing 1s ease-in-out infinite}
+@keyframes alRing{50%{border-left-color:var(--down);box-shadow:0 0 0 2px rgba(239,83,80,.35)}}
+.cell .alPlus{position:absolute;z-index:7;width:18px;height:18px;line-height:16px;text-align:center;border-radius:3px;background:var(--panel2);border:1px solid var(--border);color:var(--text);cursor:pointer;font-size:14px;user-select:none}
+.cell .alPlus:hover{background:var(--acc);border-color:var(--acc);color:#fff}
+.cell.alHover canvas,.cell.alHover td,.cell.alHover div{cursor:ns-resize!important}

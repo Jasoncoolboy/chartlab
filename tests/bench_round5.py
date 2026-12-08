@@ -1,6 +1,6 @@
 """Round 5 speed benchmark (docs/ROUND5_PLAN.md §3.2, §10): the same measurements before and after Phase 2.
 
-    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [--json out.json]
+    python tests/bench_round5.py [server] [node] [page] [timeframes] [watch] [add] [alerts] [--json out.json]
 
 server: priceData feed and HTTP; node: core.js indicators on 100,000 bars; page: the chart's live and replay updates in
 headless Edge. Real priceData bars, a temp workspace, a free port (never the owner's). Not a unit test: numbers vary by
@@ -216,6 +216,70 @@ def bench_watch():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def bench_alerts():
+    """Round 5 Phase 6: the alert engine on priceData's real bars. One pass of the engine with a desk's worth of alerts and
+    nothing new (what runs every 15 s, every second live); a catch-up pass that fires thousands (a server started after a
+    gap: one config read and one log append per pass); the page's distance call; the log, paged and searched."""
+    print("alerts (Phase 6)")
+    from chartlab import alerts as AL
+    fd = feeds.PriceDataFeed()
+    m1 = fd.frame("EURUSD", "M1")
+    last, t_end = float(m1.c[-1]), int(m1.t[-1])
+    tmp = Path(tempfile.mkdtemp(prefix="chartlab_bench_al_"))
+    try:
+        st = AL.AlertStore(tmp / "alerts")
+        core = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "XAUUSD"]
+        eng = AL.AlertEngine(fd, st, lists=lambda name: core)
+        info = fd.symbol_info
+        def add(body):
+            st.create(body, symbol_info=info)
+        for k in range(100):                                       # price levels and zones, judged on M1
+            add({"symbol": "EURUSD", "cond": "cross", "geom": {"kind": "level", "price": round(last + 0.0050 + k * 1e-4, 5)}})
+        for k in range(20):
+            add({"symbol": "EURUSD", "cond": "enter", "geom": {"kind": "zone", "low": round(last + 0.02 + k * 1e-3, 5),
+                                                                 "high": round(last + 0.0205 + k * 1e-3, 5)}})
+        for tf in ("M15", "H1", "H4", "D1"):                        # indicator crosses at the close
+            for a, b in ((9, 21), (20, 50), (50, 200)):
+                add({"symbol": "EURUSD", "tf": tf, "cond": "cross", "geom": {"kind": "indicator",
+                     "a": {"src": "ind", "id": "EMA", "params": {"length": a}}, "b": {"src": "ind", "id": "EMA", "params": {"length": b}}}})
+            add({"symbol": "EURUSD", "tf": tf, "cond": "cross_up", "geom": {"kind": "indicator",
+                 "a": {"src": "ind", "id": "RSI", "params": {"length": 14}}, "b": {"src": "value", "value": 70}}})
+        for tf in ("D1", "W1", "MN"):                               # previous-period levels
+            for lv in ("high", "low"):
+                add({"symbol": "EURUSD", "cond": "cross", "geom": {"kind": "period", "tf": tf, "level": lv}})
+        add({"symbol": "EURUSD", "cond": "move_up", "geom": {"kind": "move", "amount": 40, "unit": "pips", "minutes": 30}})
+        add({"scope": {"list": "core"}, "cond": "cross", "repeat": "period", "geom": {"kind": "period", "tf": "D1", "level": "high"}})
+        add({"scope": {"list": "core"}, "tf": "H1", "cond": "cross", "geom": {"kind": "indicator",
+             "a": {"src": "ind", "id": "EMA", "params": {"length": 9}}, "b": {"src": "ind", "id": "EMA", "params": {"length": 21}}}})
+        add({"cond": "time", "geom": {"kind": "time", "daily": "08:00", "tz": "Europe/London", "days": [0, 1, 2, 3, 4]}})
+        n = len(st.alerts)
+        now = t_end + 30
+        t0 = time.perf_counter()
+        eng.check(now)
+        put(f"first pass, {n} alerts (cold: frames + indicators)", round((time.perf_counter() - t0) * 1000, 1))
+        put(f"steady pass, {n} alerts, nothing new (every 15 s / 1 s live)", med(lambda: eng.check(now), 10))
+        put("  distance snapshot (the page asks every 2 s live)", med(eng.snapshot, 20))
+        # catch-up: 300 level alerts armed 2,000 M1 bars back, each re-arming on every cross
+        st2 = AL.AlertStore(tmp / "alerts2")
+        eng2 = AL.AlertEngine(fd, st2)
+        since = int(m1.t[-2000])
+        lo, hi = float(m1.l[-2000:].min()), float(m1.h[-2000:].max())
+        for k in range(300):
+            st2.create({"symbol": "EURUSD", "cond": "cross", "since": since, "repeat": "every", "cooldown_min": 1,
+                        "geom": {"kind": "level", "price": round(lo + (hi - lo) * (k + 0.5) / 300, 5)}}, symbol_info=info)
+        t0 = time.perf_counter()
+        fired = eng2.check(now)
+        put(f"catch-up pass: 300 alerts x 2,000 M1 bars -> {len(fired):,} fires", round((time.perf_counter() - t0) * 1000, 1))
+        put("  log lines written", sum(1 for f in st2.folder.glob("events*.jsonl") for _ in open(f, encoding="utf-8")), "")
+        put("  read_log: newest 100", med(lambda: st2.read_log(limit=100), 10))
+        put("  read_log: search \"crossing\", failed only", med(lambda: st2.read_log(limit=100, q="crossing", failed=True), 10))
+        put("  read_log: page from the middle", med(lambda: st2.read_log(before=len(fired) // 2, limit=100), 10))
+        a = st.alerts[0]
+        put("store edit (validate + atomic write)", med(lambda: st.update(a["id"], {"label": "x"}, symbol_info=info), 20))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def bench_add():
     """Round 5 Phase 5: adding a symbol through priceData. What runs while ChartLab is open: the page's look at the
     requests (every 3 s while one is active, every 5 s while the terminal is closed), the popup's busy check (every
@@ -360,6 +424,6 @@ if __name__ == "__main__":
         which = [a for a in which if a != str(out) and a != sys.argv[sys.argv.index("--json") + 1]]
     for w in which:
         {"server": bench_server, "node": bench_node, "page": bench_page, "timeframes": bench_timeframes,
-         "watch": bench_watch, "add": bench_add}[w]()
+         "watch": bench_watch, "add": bench_add, "alerts": bench_alerts}[w]()
     if out:
         out.write_text(json.dumps(OUT, indent=1), encoding="utf-8")
