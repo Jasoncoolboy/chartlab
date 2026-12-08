@@ -32,6 +32,8 @@
     function rows() { var l = list(); return l ? l.rows : []; }
     /** The symbols of the active list, in order (sections left out). */
     W.symbols = function () { return rows().filter(function (r) { return r.symbol; }).map(function (r) { return r.symbol; }); };
+    /** The names of every list (a watchlist alert picks one). */
+    W.listNames = function () { return W.doc ? W.doc.lists.map(function (l) { return l.name; }) : []; };
     function held(sym) { return !!X.SYMS[sym]; }
     /** Rows shown: a collapsed section hides the symbols under it. */
     function shown() {

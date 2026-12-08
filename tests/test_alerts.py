@@ -342,13 +342,17 @@ class TestEngineOnRealBars(unittest.TestCase):
         seq = j["seq"]
         for bad in ({"symbol": "NOPE", "geom": {"kind": "level", "price": 1}},
                     {"symbol": "EURUSD", "cond": "enter", "geom": {"kind": "level", "price": 1.1}},
-                    {"symbol": "EURUSD", "cond": "close_above", "tf": "W1", "geom": {"kind": "level", "price": 1.1}},
+                    {"symbol": "EURUSD", "cond": "close_above", "tf": "X9", "geom": {"kind": "level", "price": 1.1}},
                     {"symbol": "EURUSD", "geom": {"kind": "zone", "low": 2, "high": 1}}):
             st, j = self.call("POST", "/api/alerts", bad)
             if bad["geom"].get("kind") == "zone":
                 self.assertEqual(st, 400, "a zone takes enter / exit only")
             else:
                 self.assertEqual(st, 400, bad)
+        # v0.13.0: a bar-close alert takes any timeframe the symbol has (W1 and MN too)
+        st, j = self.call("POST", "/api/alerts", {"symbol": "EURUSD", "cond": "close_above", "tf": "W1",
+                                                  "geom": {"kind": "level", "price": 1.1}})
+        self.assertEqual((st, j["alert"]["tf"]), (200, "W1"))
         a = self.make(cond="cross", geom={"kind": "level", "price": 1.1})
         st, j = self.call("PUT", f"/api/alerts/{a['id']}", {"status": "paused"})
         self.assertEqual(j["alert"]["status"], "paused")

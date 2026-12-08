@@ -145,7 +145,8 @@ class _Frame:
         version, and passes the checks a fresh load passes (times strictly rising, equal lengths, finite prices,
         high >= low); None otherwise (the caller rebuilds and overwrites it)."""
         try:
-            with np.load(path, allow_pickle=False) as z:
+            # the file is opened here, not by np.load: np.load left its handle open when the zip was damaged
+            with open(path, "rb") as fh, np.load(fh, allow_pickle=False) as z:
                 meta = json.loads(str(z["meta"]))
                 if meta.get("v") != DISK_CACHE_VERSION or meta.get("stamp") != stamp_key:
                     return None
@@ -179,6 +180,8 @@ class _Frame:
 
 class PriceDataFeed:
     """priceData bars on demand, cached in memory and re-read when priceData's files change."""
+
+    complete_frames = True     # every frame holds complete bars only (priceData's cutoff, complete_until, live extension)
 
     def __init__(self, root: str | Path | None = None, cache_bytes: int = CACHE_BYTES, live=None,
                  cache_dir: str | Path | None = None, disk_cache_bytes: int = DISK_CACHE_BYTES):
@@ -268,6 +271,27 @@ class PriceDataFeed:
             ix = pd.read_parquet(p, columns=[]).index if p.exists() else pd.DatetimeIndex([])
             hit = self._weekend[symbol] = bool(int((pd.DatetimeIndex(ix).dayofweek >= 5).sum()) > 10)
         return hit
+
+    # ---------------------------------------------------------------- bins on the server clock (alerts, round 5 Phase 6)
+    def bin_open(self, symbol: str, tf: str, t):
+        """UTC open of the ``tf`` bar (FTMO server-clock bins, the frames' own) that holds UTC time(s) ``t``: an int for
+        an int, an int64 array for an array. A bar-close alert made at ``t`` is first judged on that bar."""
+        symbol, tf = self._check(symbol, tf)
+        arr = np.atleast_1d(np.asarray(t, dtype=np.int64)) // 60 * 60          # every bin starts on a minute
+        server = sources.utc_to_ftmo_server(pd.DatetimeIndex(pd.to_datetime(arr, unit="s")))
+        out = np.asarray(self._bin_open(pd.DatetimeIndex(server), tf, True, self.weekends(symbol)), dtype=np.int64)
+        return out if np.ndim(t) else int(out[0])
+
+    def bar_end(self, symbol: str, tf: str, t):
+        """UTC end of the ``tf`` bar opening at UTC time(s) ``t`` (``pricedata.bin_end`` on the server clock: W1 = 7
+        days, MN = the next month's 1st, any other timeframe its true bin end, incl. a day's shorter last bar)."""
+        symbol, tf = self._check(symbol, tf)
+        arr = np.atleast_1d(np.asarray(t, dtype=np.int64))
+        server = sources.utc_to_ftmo_server(pd.DatetimeIndex(pd.to_datetime(arr, unit="s")))
+        wk = self.weekends(symbol)
+        ends = pd.DatetimeIndex([pricedata.bin_end(x, tf, wk) for x in server])
+        out = (pd.DatetimeIndex(sources.ftmo_server_to_utc(ends)).asi8 // 1_000_000_000).astype(np.int64)
+        return out if np.ndim(t) else int(out[0])
 
     # ---------------------------------------------------------------- frames
     def _stamp(self, symbol: str, tf: str):

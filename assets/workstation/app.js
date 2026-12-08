@@ -326,6 +326,7 @@
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(function (r) { self.onRange(r); });
     this.chart.subscribeClick(function (p) { self.onClick(p); });
     this.makeSeries();
+    if (AL) AL.attach(this);
   }
   /** Chart options from the look settings (theme, grid, crosshair, font, price-scale side). */
   function chartLook() {
@@ -754,6 +755,7 @@
   };
   Cell.prototype.onCrosshair = function (p) {
     if (!p || p.time === undefined || !p.point) {
+      this.crossPrice = null; if (AL) AL.onCross(this, null);
       if (this.snapPt) { this.snapPt = null; this.overlay.redraw(); }
       if (this.hover) { this.legendBar(null); $("stBar").textContent = ""; }
       return;
@@ -772,6 +774,8 @@
       this.snapPt = dot; this.overlay.redraw();
     }
     $("stBar").innerHTML = "<b>" + C.fmtTime(tu, OFF) + "</b> " + S.tz + " · <b>" + fmtP(price, this.cfg.symbol) + "</b>";
+    this.crossPrice = price;
+    if (AL) AL.onCross(this, price, snap ? this.series.priceToCoordinate(snap.price) : p.point.y);
     if (S.sync.crosshair && !syncing) { syncCross(this, tu, price); broadcast({ type: "cross", t: tu, price: price, symbol: this.cfg.symbol }); }
   };
   /** Put the other charts' crosshairs on the bar that contains UTC time t. */
@@ -843,7 +847,7 @@
       if (!self.dTimer) saveState(key, "ok");
       cells.forEach(function (c) { if (c !== self && c.drawSym === sym) { c.importDrawings(list); c.drawRev = j.rev; } });
       broadcast({ type: "drawings", symbol: sym, rev: j.rev });
-      if (ALERTS.list.some(function (a) { return a.drawing && a.symbol === sym; })) refreshAlerts();   // the server moved them
+      if (AL && AL.followsDrawingOn(sym)) refreshAlerts();   // the server moved them
     }).catch(function (e) {
       if (e.status === 409 && e.body && e.body.conflict) {
         self.showConflict(e.body);
@@ -1066,9 +1070,9 @@
         });
         (c.alertShapes || []).forEach(function (a) {
           if (a.geom.kind !== "zone") return;
-          var y0 = s.priceToCoordinate(a.geom.high), y1 = s.priceToCoordinate(a.geom.low);
-          if (y0 === null || y1 === null) return;
-          ctx.fillStyle = "rgba(245,166,35,0.08)"; ctx.fillRect(0, y0, W, y1 - y0);
+          var y0 = s.priceToCoordinate(a.geom.high), y1 = s.priceToCoordinate(a.geom.low), xr = spanX(c, a.geom, W);
+          if (y0 === null || y1 === null || !xr) return;
+          ctx.fillStyle = "rgba(245,166,35,0.08)"; ctx.fillRect(xr[0], y0, xr[1] - xr[0], y1 - y0);
         });
       } else {
         ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
@@ -1101,11 +1105,12 @@
             ctx.stroke();
             if (lab) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, lab[0], Math.max(12, Math.min(H - 4, lab[1] - 5))); }
           } else if (g.kind === "zone") {
+            var xr = spanX(c, g, W); if (!xr) return;
             [g.high, g.low].forEach(function (p) {
               var y = s.priceToCoordinate(p); if (y === null) return;
-              ctx.beginPath(); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(W, Math.round(y) + 0.5); ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(xr[0], Math.round(y) + 0.5); ctx.lineTo(xr[1], Math.round(y) + 0.5); ctx.stroke();
             });
-            var yt = s.priceToCoordinate(g.high); if (yt !== null) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, 6, yt - 4); }
+            var yt = s.priceToCoordinate(g.high); if (yt !== null) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, xr[0] + 6, yt - 4); }
           }
         });
         if (c.snapPt) {                                    // the magnet's target while a tool is armed (B2)
@@ -1132,9 +1137,7 @@
       segs = segs.concat(list);
     });
     this.segs = segs;
-    this.alertShapes = S.show.alerts ? ALERTS.list.filter(function (a) {
-      return a.symbol === self.cfg.symbol && a.geom.kind !== "level" && (a.status === "active" || a.status === "paused");
-    }) : [];
+    this.alertShapes = AL ? AL.shapes(this.cfg.symbol) : [];
     if (this.overlay) this.overlay.redraw();
   };
   /** The D1 / W1 / MN bars behind the previous-period levels. In replay only those that opened before the cursor are
@@ -1387,7 +1390,7 @@
     $("sideData").classList.toggle("on", S.side === "data");
     if (S.side === "data") { var ac = activeCell(); if (ac) DESK.dataWindow(ac, null); }
     else if (S.side === "watch") paintWatch(); else if (S.side === "objects") refreshObjects();
-    else if (S.side === "trade") paintPractice(); else if (S.side === "alerts") { paintAlerts(); refreshAlerts(); }
+    else if (S.side === "trade") paintPractice(); else if (S.side === "alerts" && AL) { AL.paintSide(true); refreshAlerts(); }
     else loadSetupFiles();
   }
   /** The watchlist (round 5 Phase 4): assets/workstation/watch.js. */
@@ -2120,204 +2123,32 @@
     this.alertLines = []; this.tradeLines = [];
   };
 
-  // ------------------------------------------------------------------ alerts (server-side engine: alerts.py)
-  var ALERTS = { list: [], seq: null, engine: null, cfg: null, events: [] };
-  var ALERT_CONDS = { level: [["cross", "Crossing"], ["cross_up", "Crossing up"], ["cross_down", "Crossing down"], ["above", "At or above"],
-      ["below", "At or below"], ["close_above", "Bar closes above"], ["close_below", "Bar closes below"]],
-    line: [["cross", "Crossing"], ["cross_up", "Crossing up"], ["cross_down", "Crossing down"], ["close_above", "Bar closes above"], ["close_below", "Bar closes below"]],
-    zone: [["enter", "Entering"], ["exit", "Exiting"]] };
-  var ALERT_KINDS = { "horizontal-line": "level", "horizontal-ray": "level", "price-label": "level", "price-note": "level", "trend-line": "line",
-    ray: "line", "extended-line": "line", "info-line": "line", "trend-angle": "line", rectangle: "zone" };
-  var CLOSE_TFS = ["M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1"];
-  function refreshAlerts() {
-    return api("/api/alerts").then(function (j) {
-      ALERTS.list = j.alerts; ALERTS.engine = j.engine; if (ALERTS.seq == null) ALERTS.seq = j.seq;
-      cells.forEach(function (c) { paintAlertLines(c); c.computeOverlay(); });
-      paintAlerts();
-    }).catch(function () { /* the server may be restarting */ });
+  // ------------------------------------------------------------------ alerts: assets/workstation/alerts.js (round 5 Phase 6)
+  var AL = null;
+  function refreshAlerts() { return AL ? AL.refresh() : Promise.resolve(); }
+  function alertDialog(pre) { if (AL) AL.dialog(pre); }
+  function paintAlertLines(c) { if (AL) AL.paintLines(c); }
+  function paintAlerts() { if (AL) AL.paintSide(); }
+  /** A horizontal line drawing at price p on chart c, at UTC time t (default: the last bar). */
+  function addHLine(c, p, t) {
+    var at = t != null ? t : c.B.t[c.B.t.length - 1];
+    c.dm.add({ kind: "horizontal-line", points: [{ time: c.snap(at) + OFF, price: p }] });
   }
-  function pollAlerts() {
-    if (ALERTS.seq == null) { refreshAlerts().then(function () { setTimeout(pollAlerts, 4000); }); return; }
-    api("/api/alerts/events?since=" + ALERTS.seq).then(function (j) {
-      if (j.events.length) {
-        j.events.forEach(function (ev) { ALERTS.seq = Math.max(ALERTS.seq, ev.seq); notifyAlert(ev); ALERTS.events.unshift(ev); });
-        ALERTS.events = ALERTS.events.slice(0, 50);
-        refreshAlerts();
-      } else if (j.seq < ALERTS.seq) ALERTS.seq = j.seq;            // the server restarted with a shorter log
-    }).catch(function () { /* retry next tick */ }).then(function () { setTimeout(pollAlerts, LIVE.on ? 1000 : 4000); });
+  /** The active chart on sym / tf around UTC time t: a fired alert's "Show on chart", an alert message's link. */
+  function showAt(sym, tf, t) {
+    var c = activeCell(); sym = String(sym || "").toUpperCase();
+    if (!c || !SYMS[sym]) { toast("unknown symbol " + sym, true); return; }
+    if (R) { toast("leave replay first to open the alert's bar", true); return; }
+    if (tf && DESK.allowed(sym, tf)) c.cfg.tf = tf; else if (!DESK.allowed(sym, c.cfg.tf)) c.cfg.tf = "H1";
+    if (c.cfg.symbol !== sym) { c.cfg.symbol = sym; c.setup = null; loadCosts(sym); }
+    c.load(t); scheduleSave(); paintHeader();
   }
-  function notifyAlert(ev) {
-    toast("🔔 " + ev.name + " · bar " + C.fmtTime(ev.bar_t, OFF) + " " + S.tz + " · " + fmtP(ev.price, ev.symbol));
-    if (S.notify.desktop && (ev.channels || []).indexOf("app") >= 0 && "Notification" in window && Notification.permission === "granted") {
-      try { new Notification("ChartLab alert: " + ev.symbol, { body: ev.text, tag: "chartlab-alert-" + ev.seq }); } catch (e) { /* blocked */ }
-    }
-    if (S.notify.sound) beep();
-  }
-  var audio = null;
-  function beep() {
-    try {
-      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-      [0, 0.22].forEach(function (d) {
-        var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
-        o.frequency.value = 880; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18); o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.2);
-      });
-    } catch (e) { /* no audio */ }
-  }
-  /** Level alerts as price lines (they carry an axis label); trend-line and zone alerts are drawn by the overlay. */
-  function paintAlertLines(c) {
-    (c.alertLines || []).forEach(function (pl) { try { c.series.removePriceLine(pl); } catch (e) { /* gone */ } });
-    c.alertLines = [];
-    if (!S.show.alerts) return;
-    ALERTS.list.forEach(function (a) {
-      if (a.symbol !== c.cfg.symbol || a.geom.kind !== "level" || (a.status !== "active" && a.status !== "paused")) return;
-      c.alertLines.push(c.series.createPriceLine({ price: a.geom.price, color: a.status === "active" ? "#f5a623" : "rgba(245,166,35,.45)",
-        lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: "🔔 " + a.cond.replace("_", " ") }));
-    });
-  }
-  function alertDialog(pre) {
-    var c = activeCell(), sym = pre.symbol || c.cfg.symbol, d = pre.drawing || null;
-    var kind = d ? ALERT_KINDS[d.kind] : pre.zone ? "zone" : "level", px = pre.price != null ? pre.price : lastPrice(sym);
-    var on = ALERTS.cfg || {}, chans = [["app", "This page (notification + sound)", true], ["telegram", "Telegram", (on.telegram || {}).enabled],
-      ["email", "E-mail", (on.email || {}).enabled], ["webhook", "Webhook", (on.webhook || {}).enabled]];
-    var last = ALERTS.engine && ALERTS.engine.data_last && ALERTS.engine.data_last[sym];
-    modal("New alert · " + sym, "<div class='form'>" +
-      (d ? "<span>Drawing</span><span><b>" + esc(d.name || KIND_LABEL[d.kind] || d.kind) + "</b> <span class='muted'>(the alert follows it when moved)</span></span>" :
-        "<span>On</span><select id='aKind'><option value='level'" + (kind === "level" ? " selected" : "") + ">a price level</option><option value='zone'" + (kind === "zone" ? " selected" : "") + ">a zone (low - high)</option></select>") +
-      "<span>Condition</span><select id='aCond'></select>" +
-      "<span class='aLv'>Price</span><input class='aLv' id='aPrice' value='" + (px != null ? fmtP(px, sym) : "") + "'>" +
-      "<span class='aZn'>Zone low</span><input class='aZn' id='aLow' value='" + (pre.zone ? fmtP(pre.zone.low, sym) : px != null ? fmtP(px, sym) : "") + "'>" +
-      "<span class='aZn'>Zone high</span><input class='aZn' id='aHigh' value='" + (pre.zone ? fmtP(pre.zone.high, sym) : "") + "'>" +
-      "<span class='aTf'>Timeframe</span><select class='aTf' id='aTf'>" + CLOSE_TFS.filter(function (t) { return SYMS[sym].timeframes.indexOf(t) >= 0; }).map(function (t) {
-        return "<option" + (t === c.cfg.tf ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" +
-      "<span class='aTg'>Fires</span><select class='aTg' id='aTrig'><option value='touch'>intrabar, as price touches</option><option value='close'>when the M1 bar closes</option></select>" +
-      "<span>Trigger</span><span><select id='aRep'><option value='once'>only once</option><option value='every'>every time, at most every</option></select> " +
-      "<input id='aCool' type='number' min='1' value='60' style='width:64px'> min</span>" +
-      "<span>Expires</span><input id='aExp' placeholder='never (or YYYY-MM-DD HH:MM, " + S.tz + ")'>" +
-      "<span>Message</span><input id='aMsg' placeholder='optional note sent with it'>" +
-      "<span>Send to</span><span>" + chans.map(function (ch) {
-        return "<label class='ck'><input type='checkbox' data-ch='" + ch[0] + "'" + (ch[0] === "app" || ch[2] ? " checked" : "") + (ch[0] !== "app" && !ch[2] ? " disabled" : "") + "> " + ch[1] +
-          (ch[0] !== "app" && !ch[2] ? " <span class='muted'>(off)</span>" : "") + "</label>"; }).join("") + " <a id='aChan' class='lnk'>channels…</a></span></div>" +
-      (LIVE.on ? "<p class='muted small'>LIVE: checked every second on " + sym + " BID from priceData's live layer (the FTMO terminal); an intrabar alert fires within about a second of the touch, " +
-        "once per bar. Only bars opening after now count.</p>" :
-      "<p class='muted small'>Checked by the server on " + sym + " M1 BID bars as priceData gets new ones (last bar " + (last ? C.fmtTime(last, OFF) + " " + S.tz : "not read yet") +
-      "); only bars opening after now count. priceData is refreshed by update_data.py, so an alert fires when that brings the bar in. Start the server with --live for real time.</p>") +
-      "<p><button class='tb on' id='aGo'>Create alert</button> <span id='aErr' style='color:var(--down)'></span></p>");
-    function curKind() { return d ? kind : $("aKind").value; }
-    function fill() {
-      var k = curKind(), sel = $("aCond"), cur = sel.value;
-      sel.innerHTML = ALERT_CONDS[k].map(function (x) { return "<option value='" + x[0] + "'>" + x[1] + "</option>"; }).join("");
-      if (cur && ALERT_CONDS[k].some(function (x) { return x[0] === cur; })) sel.value = cur;
-      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aLv"), function (e) { e.classList.toggle("hide", !!d || k !== "level"); });
-      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aZn"), function (e) { e.classList.toggle("hide", !!d || k !== "zone"); });
-      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aTf"), function (e) { e.classList.toggle("hide", sel.value.indexOf("close_") !== 0); });
-      Array.prototype.forEach.call(document.querySelectorAll("#mBody .aTg"), function (e) { e.classList.toggle("hide", sel.value.indexOf("close_") === 0); });
-    }
-    if (!d) $("aKind").onchange = fill;
-    $("aCond").onchange = fill; fill();
-    $("aChan").onclick = channelsModal;
-    $("aGo").onclick = function () {
-      var body = { symbol: sym, cond: $("aCond").value, tf: $("aTf").value, trigger: $("aTrig").value, repeat: $("aRep").value, cooldown_min: +$("aCool").value || 60,
-        message: $("aMsg").value, channels: Array.prototype.filter.call(document.querySelectorAll("#mBody [data-ch]"), function (x) { return x.checked; }).map(function (x) { return x.dataset.ch; }) };
-      if ($("aExp").value.trim()) { var ex = C.parseTime($("aExp").value, OFF); if (!isFinite(ex)) { $("aErr").textContent = "expiry: YYYY-MM-DD HH:MM"; return; } body.expires = ex; }
-      var ready = Promise.resolve();
-      if (d) { body.drawing_id = d.id; ready = c.flushDrawings(true); }
-      else if (curKind() === "level") body.geom = { kind: "level", price: parseFloat($("aPrice").value) };
-      else body.geom = { kind: "zone", low: parseFloat($("aLow").value), high: parseFloat($("aHigh").value) };
-      ready.then(function () { return post("/api/alerts", body); }).then(function (j) {
-        closeModal(); toast("alert set: " + j.alert.name); refreshAlerts(); broadcast({ type: "alerts" });
-        if (body.channels.indexOf("app") >= 0 && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
-      }).catch(function (e) { $("aErr").textContent = e.message; });
-    };
-  }
-  function paintAlerts() {
-    var w = $("sideAlerts"); if (!w || S.side !== "alerts") return;
-    var e = ALERTS.engine || {}, dl = e.data_last || {};
-    var h = "<div class='row'><button class='tb on' id='alNew'>+ Alert</button><button class='tb' id='alCheck' title='Check every alert now'>Check now</button>" +
-      "<span class='flex'></span><button class='tb' id='alChan'>Channels…</button></div>" +
-      "<div class='row small muted'>" + (e.running ? "Engine on" : "Engine OFF") + " · checks every " + (e.interval_s || "?") + " s" +
-      (e.last_check ? " · last " + C.fmtTime(e.last_check, OFF) : "") + (e.last_error ? " · <span style='color:var(--down)'>error</span>" : "") + "</div>";
-    if (!ALERTS.list.length) h += "<div class='row small muted'>No alerts. Right-click the chart (Add alert at …), use the bell on a drawing in Objects, or + Alert.</div>";
-    h += ALERTS.list.map(function (a) {
-      var st = a.status, dot = st === "active" ? "on" : st === "triggered" ? "hit" : "off";
-      return "<div class='al' data-id='" + a.id + "'><i class='" + dot + "'></i><div class='k'><div>" + esc(a.name) + "</div><div class='muted'>" + st +
-        (a.fired ? " · fired " + a.fired + "×, last bar " + C.fmtTime(a.last_fired, OFF) : "") + (a.drawing_missing ? " · drawing removed" : "") +
-        " · " + a.channels.join(", ") + (dl[a.symbol] ? " · data to " + C.fmtTime(dl[a.symbol], OFF) : "") + "</div></div>" +
-        (st === "active" || st === "paused" ? "<a data-a='pause' title='Pause / resume'>" + (st === "active" ? "⏸" : "▶") + "</a>" : "<a data-a='again' title='Arm again from now'>↻</a>") +
-        "<a data-a='del' title='Delete'>✕</a></div>";
-    }).join("");
-    if (ALERTS.events.length) h += "<div class='hd'>Fired (this session)</div>" + ALERTS.events.slice(0, 15).map(function (ev) {
-      return "<div class='ev'><b>" + esc(ev.name) + "</b><br><span class='muted'>bar " + C.fmtTime(ev.bar_t, OFF) + " · " + fmtP(ev.price, ev.symbol) + " · " +
-        Object.keys(ev.sent || {}).map(function (k) { return k + ": " + ev.sent[k]; }).join("; ") + "</span></div>";
-    }).join("");
-    w.innerHTML = h;
-    $("alNew").onclick = function () { alertDialog({ symbol: activeCell().cfg.symbol }); };
-    $("alCheck").onclick = function () { post("/api/alerts/check", {}).then(function (j) { toast("checked: " + j.fired.length + " fired"); refreshAlerts(); }).catch(function (er) { toast(er.message, true); }); };
-    $("alChan").onclick = channelsModal;
-    Array.prototype.forEach.call(w.querySelectorAll(".al"), function (r) {
-      var id = r.dataset.id, a = ALERTS.list.filter(function (x) { return x.id === id; })[0];
-      r.querySelector(".k").onclick = function () { if (a) { pickSymbol(a.symbol); } };
-      Array.prototype.forEach.call(r.querySelectorAll("a"), function (b) {
-        b.onclick = function () {
-          var p = b.dataset.a === "del" ? del("/api/alerts/" + id) : put("/api/alerts/" + id, { status: b.dataset.a === "pause" && a.status === "active" ? "paused" : "active" });
-          p.then(function () { broadcast({ type: "alerts" }); return refreshAlerts(); }).catch(function (er) { toast(er.message, true); });
-        };
-      });
-    });
-  }
-  function channelsModal() {
-    api("/api/alerts/config").then(function (cfg) {
-      ALERTS.cfg = cfg;
-      var t = cfg.telegram, m = cfg.email, w = cfg.webhook;
-      function sec(k, v) { return v ? "set (" + (v.length ? v : "hidden") + ")" : ""; }
-      modal("Alert channels", "<div class='form'>" +
-        "<span>Times in messages</span><select id='cTz'><option" + (cfg.tz === "MYT" ? " selected" : "") + ">MYT</option><option" + (cfg.tz === "UTC" ? " selected" : "") + ">UTC</option></select>" +
-        "<span>Check every</span><span><input id='cInt' type='number' min='5' value='" + cfg.interval_s + "' style='width:70px'> s</span>" +
-        "<span>This page</span><span><label class='ck'><input type='checkbox' id='cDesk'" + (S.notify.desktop ? " checked" : "") + "> desktop notification</label>" +
-        "<label class='ck'><input type='checkbox' id='cSnd'" + (S.notify.sound ? " checked" : "") + "> sound</label></span>" +
-        "<b class='sh'>Telegram</b><span><label class='ck'><input type='checkbox' id='tOn'" + (t.enabled ? " checked" : "") + "> on</label></span>" +
-        "<span>Bot token</span><input id='tTok' type='password' autocomplete='off' placeholder='" + (t.token_set ? "set " + esc(t.token_hint) + (t.token_from_env ? " (environment)" : "") + " · leave empty to keep" : "from @BotFather") + "'>" +
-        "<span>Chat id</span><span><input id='tChat' value='" + esc(t.chat_id || "") + "' style='width:140px'> <button class='tb' id='tFind'>Find my chat id</button> <button class='tb' id='tTest'>Send test</button></span>" +
-        "<span></span><span class='muted small'>Create a bot with @BotFather in Telegram, paste its token, send your bot any message, then Find my chat id.</span>" +
-        "<b class='sh'>E-mail</b><span><label class='ck'><input type='checkbox' id='eOn'" + (m.enabled ? " checked" : "") + "> on</label></span>" +
-        "<span>SMTP host / port</span><span><input id='eHost' value='" + esc(m.host || "") + "' placeholder='smtp.gmail.com' style='width:180px'> <input id='ePort' type='number' value='" + (m.port || 587) + "' style='width:70px'> " +
-        "<select id='eSec'>" + ["starttls", "ssl", "none"].map(function (x) { return "<option" + (m.security === x ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select></span>" +
-        "<span>User / password</span><span><input id='eUser' value='" + esc(m.user || "") + "' style='width:180px'> <input id='ePw' type='password' autocomplete='off' placeholder='" + (m.password_set ? "set · empty keeps it" : "app password") + "' style='width:150px'></span>" +
-        "<span>From / to</span><span><input id='eFrom' value='" + esc(m.from || "") + "' placeholder='(the user)' style='width:180px'> <input id='eTo' value='" + esc(m.to || "") + "' style='width:180px'> <button class='tb' id='eTest'>Send test</button></span>" +
-        "<span></span><span class='muted small'>Gmail: an App Password (Google account › Security › App passwords), smtp.gmail.com, 587, starttls.</span>" +
-        "<b class='sh'>Webhook</b><span><label class='ck'><input type='checkbox' id='wOn'" + (w.enabled ? " checked" : "") + "> on</label></span>" +
-        "<span>URL / format</span><span><input id='wUrl' value='" + esc(w.url || "") + "' placeholder='https://…' style='width:260px'> <select id='wFmt'>" +
-        ["json", "discord", "slack", "ntfy"].map(function (x) { return "<option" + (w.format === x ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select> <button class='tb' id='wTest'>Send test</button></span>" +
-        "</div><p class='muted small'>Saved in workspace/alerts/config.json on this PC (git-ignored). The page never gets the token or password back.</p>" +
-        "<p><button class='tb on' id='cSave'>Save</button> <span id='cMsg'></span></p>");
-      void sec;
-      function body() {
-        return { tz: $("cTz").value, interval_s: +$("cInt").value || 15,
-          telegram: { enabled: $("tOn").checked, token: $("tTok").value, chat_id: $("tChat").value },
-          email: { enabled: $("eOn").checked, host: $("eHost").value, port: +$("ePort").value || 587, security: $("eSec").value, user: $("eUser").value,
-            password: $("ePw").value, from: $("eFrom").value, to: $("eTo").value },
-          webhook: { enabled: $("wOn").checked, url: $("wUrl").value, format: $("wFmt").value } };
-      }
-      function msg(t, bad) { $("cMsg").textContent = t; $("cMsg").style.color = bad ? "var(--down)" : "var(--up)"; }
-      function save() {
-        S.notify = { desktop: $("cDesk").checked, sound: $("cSnd").checked }; scheduleSave();
-        if (S.notify.desktop && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
-        return put("/api/alerts/config", body()).then(function (c2) { ALERTS.cfg = c2; $("tTok").value = ""; $("ePw").value = ""; return c2; });
-      }
-      $("cSave").onclick = function () { save().then(function () { msg("saved"); }).catch(function (e) { msg(e.message, true); }); };
-      [["tTest", "telegram"], ["eTest", "email"], ["wTest", "webhook"]].forEach(function (x) {
-        $(x[0]).onclick = function () {
-          msg("sending…");
-          save().then(function () { return post("/api/alerts/test", { channel: x[1] }); }).then(function () { msg(x[1] + ": test sent"); }).catch(function (e) { msg(e.message, true); });
-        };
-      });
-      $("tFind").onclick = function () {
-        save().then(function () { return post("/api/alerts/chats", {}); }).then(function (j) {
-          if (!j.chats.length) { msg("no chats yet: send your bot a message in Telegram first", true); return; }
-          $("tChat").value = j.chats[0].id; msg("chat: " + j.chats.map(function (c) { return c.name + " (" + c.id + ")"; }).join(", ") + " · Save to keep it");
-        }).catch(function (e) { msg(e.message, true); });
-      };
-    }).catch(function (e) { toast(e.message, true); });
+  /** A zone alert's x range on chart c: its own time span (a rectangle's), else the whole width; null off screen. */
+  function spanX(c, g, W) {
+    if (g.t1 == null || g.t2 == null) return [0, W];
+    var x0 = c.xOf(g.t1), x1 = c.xOf(g.t2);
+    if (x0 === null || x1 === null || x1 < 0 || x0 > W) return null;
+    return [Math.max(0, x0), Math.min(W, x1)];
   }
 
   // ------------------------------------------------------------------ appearance, visibility, context menu, screenshot
@@ -2418,11 +2249,9 @@
     var price = c.series.coordinateToPrice(y), tl = c.chart.timeScale().coordinateToTime(x), t = tl != null ? tl - OFF : null;
     if (price != null && isFinite(price)) {
       var p = +(+price).toFixed(digitsOf(sym)), ps = fmtP(p, sym);
+      if (AL) Array.prototype.push.apply(items, AL.menuItems(c, y, t));      // the alert near the click
       items.push({ label: "🔔 Add alert at " + ps + "…", run: function () { alertDialog({ symbol: sym, price: p }); } });
-      items.push({ label: "Horizontal line at " + ps, run: function () {
-        var at = t != null ? t : c.B.t[c.B.t.length - 1];
-        c.dm.add({ kind: "horizontal-line", points: [{ time: c.snap(at) + OFF, price: p }] });
-      } });
+      items.push({ label: "Horizontal line at " + ps, run: function () { addHLine(c, p, t); } });
       if (R && R.cursor != null) {
         var last = lastPrice(sym);
         if (last != null) {
@@ -2436,8 +2265,7 @@
     var sel = c.dm.selection();
     if (sel.length === 1) {
       var d = c.dm.get(sel[0]);
-      if (d && ALERT_KINDS[d.kind]) items.push({ label: "🔔 Alert on the selected " + (KIND_LABEL[d.kind] || d.kind).toLowerCase() + "…", run: function () {
-        alertDialog({ symbol: sym, drawing: shiftDrawing(d, -OFF) }); } });
+      if (d && AL) Array.prototype.push.apply(items, AL.drawingItems(sym, shiftDrawing(d, -OFF)));
       if (d) {                                       // visual order among the drawings (round 5, request 9)
         var ids = c.dm.drawings().map(function (x) { return x.id; }), at = ids.indexOf(d.id), last = ids.length - 1;
         [["Bring to front", last], ["Bring forward", at + 1], ["Send backward", at - 1], ["Send to back", 0]].forEach(function (o) {
@@ -2554,7 +2382,7 @@
       if (R && e.shiftKey && k === "ArrowRight") { replayStep(); e.preventDefault(); return; }
       if (e.shiftKey && !mod && !e.altKey && (k === "B" || k === "S")) { placeOrder(k === "B" ? 1 : -1); e.preventDefault(); return; }
       if (e.altKey && k === "Enter") { toggleMax(S.max === S.active ? null : S.active); e.preventDefault(); return; }
-      if (e.altKey && (k === "a" || k === "A")) { alertDialog({ symbol: c.cfg.symbol }); e.preventDefault(); return; }
+      if (e.altKey && (k === "a" || k === "A")) { alertDialog({ symbol: c.cfg.symbol, price: c.hover && c.crossPrice != null ? c.crossPrice : null }); e.preventDefault(); return; }
       if (k === "]" || k === "[") { if (SETUPS.list.length) showSetupAt(Math.max(0, Math.min(SETUPS.list.length - 1, SETUPS.cur + (k === "]" ? 1 : -1)))); return; }
       var ts = c.chart.timeScale(), lr = ts.getVisibleLogicalRange(); if (!lr) return;
       if (k === "ArrowLeft" || k === "ArrowRight") { var d = k === "ArrowLeft" ? -1 : 1; ts.setVisibleLogicalRange({ from: lr.from + d, to: lr.to + d }); e.preventDefault(); }
@@ -2638,7 +2466,10 @@
       relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); },
       api: api, put: put, post: post, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
       reloadSymbols: reloadSymbols, termBanner: function () { paintTermBanner(); },
-      live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; } };
+      live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; },
+      del: del, lastPrice: lastPrice, kindLabel: function (k) { return KIND_LABEL[k] || k; }, off: function () { return OFF; },
+      utcDrawing: function (d) { return shiftDrawing(d, -OFF); }, addHLine: addHLine, showAt: showAt,
+      lists: function () { return WL && WL.listNames ? WL.listNames() : []; } };
   }
   /** /api/symbols again: a symbol priceData has just added gets its chart (round 5 Phase 5). SYMS changes in place
    *  (desk.js and watch.js hold it); a cost answer kept for a symbol whose costs were pending is asked again. */
@@ -2660,6 +2491,7 @@
       SYMLIST.forEach(function (s) { SYMS[s.symbol] = s; });
       DESK = window.ChartLabDesk.install(deskContext());
       WL = window.ChartLabWatch.install(deskContext());
+      AL = window.ChartLabAlerts.install(deskContext());
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
       LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
@@ -2681,9 +2513,9 @@
       OFF = C.TZ[S.tz] || 0;
       document.body.classList.toggle("light", S.look.theme === "light");
       buildTools(); buildSide(); bind(); DESK.start(); buildGrid(); paintMax(); paintFavBar(); paintSave();
+      if (QS.get("symbol") && QS.get("t") && isFinite(+QS.get("t")) && cells[0]) cells[0].load(+QS.get("t"));   // an alert message's link
       WL.load().then(function () { paintWatch(); }).catch(function (e) { toast("watchlist: " + e.message, true); });
-      api("/api/alerts/config").then(function (c) { ALERTS.cfg = c; }).catch(function () { /* set later */ });
-      pollAlerts();
+      AL.start();
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
@@ -2709,8 +2541,8 @@
             conflict: !!c.conflict, rev: c.drawRev || null, maxed: S.max === c.index, watermark: !!c.wm };
         }), show: S.show, look: S.look, max: S.max,
         practice: PR ? { name: PR.name, at: PR.at, orders: practiceOrders(), stats: practiceStats() } : null,
-        alerts: ALERTS.list.map(function (a) { return { id: a.id, status: a.status, symbol: a.symbol, cond: a.cond, fired: a.fired }; }),
-        alertSeq: ALERTS.seq, alertEvents: ALERTS.events.length,
+        alerts: AL ? AL.debug().alerts : [], alertSeq: AL ? AL.debug().alertSeq : null, alertEvents: AL ? AL.debug().alertEvents : 0,
+        alertUi: AL ? AL.debug() : null,
         live: { on: LIVE.on, status: LIVE.status, forming: cells.map(function (c) { return c.liveForm || null; }), rev: cells.map(function (c) { return c.liveRev; }),
           banner: LIVE.banner || "" },
         save: { pending: Object.keys(SAVE.pending), failed: Object.assign({}, SAVE.failed), inflight: SAVE.inflight, unsaved: unsavedCount(),
@@ -2731,6 +2563,7 @@
     screenshot: function () { var cv = screenshot(activeCell()); return { w: cv.width, h: cv.height }; },
     toggleMax: toggleMax, scrubTo: function (t) { replayPause(); R.scrubbing = true; scrubApply(t, true); },
     scrubWindow: function () { return scrubWindow(); }, refreshAlerts: refreshAlerts, loadAll: function () { return activeCell().loadAll(); },
+    alerts: function () { return AL; }, showAt: showAt,
     practiceAt: function () { return PR ? PR.at : null; },
     cells: function () { return cells; }, state: function () { return S; }, setTZ: setTZ, pickSymbol: pickSymbol,
     setLayout: function (k) { S.layout = k; buildGrid(); }, addIndicator: function (id) { addIndicator(activeCell(), id); }, replayTo: replayTo, replayStep: replayStep, replayExit: replayExit,
