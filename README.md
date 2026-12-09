@@ -116,7 +116,7 @@ While priceData is adding a symbol (or refreshing), the launcher does not offer 
 Log: `workspace/launcher.log`. Switches for tests: `-Port`, `-Workspace`, `-PriceData`, `-Answer Yes|No|OK|Cancel`,
 `-NoBrowser`.
 
-A local server charts **any symbol priceData holds on any timeframe on demand** (its 33, and every one it adds: the
+A local server charts **any symbol priceData holds on any timeframe on demand** (34 on 2026-12-09: the first 33 and US100; and every one it adds: the
 list is priceData's registry, `price_data/symbols.json`; the 26 timeframes in the menu, or any typed one), and the page talks only to
 it. It listens on 127.0.0.1 only and checks the Host and Origin of every request. The static pages above stay as they
 are; the workstation can freeze a chart into one (**Export**). Plan, library benchmark and status:

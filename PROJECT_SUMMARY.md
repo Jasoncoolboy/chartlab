@@ -73,6 +73,8 @@ Setup rows from another engine: `python run.py rows --rows setups.json --symbol 
 - 2026-12-07 / 09: round 5, v0.8.1 - v0.14.0 (fixes, speed, desk, watchlist, add a symbol, alerts, setups guideline).
 - 2026-12-09: v0.14.1 (the two page faults behind the flaky desk test); live use tested; priceData adopted US100's
   costs and fixed the terminal hang on exit (priceData PR #6).
+- 2026-12-09 evening: round 6 planned (`docs/ROUND6_PLAN.md`, waiting for the owner's go): a chart picture with
+  each alert, a push stream instead of polling, static pages in closable tabs.
 
 ## Links to other projects
 - priceData — the one source of FTMO bars, costs and the live layer.
