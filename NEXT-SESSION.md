@@ -3,7 +3,40 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: after round 5 (2026-12-09, afternoon): v0.14.1 + priceData PR #6, DONE
+## START HERE: round 6 PLAN (2026-12-09, evening): alert pictures, push stream, page tabs - WAITING FOR THE GO
+
+**Owner (2026-12-09 ~18:30), in short** (the full words are in `docs/ROUND6_PLAN.md` §1):
+- the desktop shortcut runs live, so the owner will use it;
+- update the docs;
+- send a chart picture with alerts when a browser is found (auto-detect; else text only);
+- why a push stream? Build it if it is more efficient ("always would prefer the live version");
+- what is the "push channel"?
+- reading drawn zones from Python: for what? Could Python give a decision?
+- static charts in the workstation as closable tabs that do not disturb the usual analysis or drawings;
+- update priceData's docs and git properly.
+
+- [x] Answered:
+  - the shortcut runs `serve --live` (`scripts\ChartLab.ps1` line 122);
+  - "push channel" = the push stream;
+  - the zones helper's purposes, and a "decision" needs a rule tested like any other (ROUND6_PLAN §2).
+- [x] Measured for the plan: a chart picture through headless Edge = 1.34-1.43 s on this PC (Edge found); polling =
+      ~5.7 requests a second per 4-chart live window (ROUND6_PLAN §3, §4).
+- [x] **The plan: `docs/ROUND6_PLAN.md`**:
+  - F1 alert pictures v0.15.0;
+  - F2 push stream v0.16.0, with a small priceData hook;
+  - F3 static pages in closable tabs v0.17.0;
+  - nine questions with defaults (§7).
+- [x] Docs: the two Phase 5 boxes ticked (done this afternoon); the test count in Resume (423); README's symbol count
+      (34); priceData's NEXT-SESSION (the hand-over watch: the owner starts ChartLab from the shortcut).
+- [ ] **Asked:** priceData's untracked `PROJECT_SUMMARY.md` and `SKILL.md` (2026-10-27, out of date) were left as
+      they are: priceData's `AGENTS.md` says never edit them. Should they be updated and tracked, as ChartLab's summary
+      was?
+- [ ] **Waiting:** the owner's go on ROUND6_PLAN (or answers to Q1-Q9). Then Phase 1 on branch `round6-phase1`.
+- [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
+      refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
+      (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
+
+## After round 5 (2026-12-09, afternoon): v0.14.1 + priceData PR #6, DONE
 
 **Owner (2026-12-09 16:2x):** "isnt there any way you can get the cost by your self? yes fix the terminal freezing
 please. can you test the live use and update me? i think the refresh is done, check and see. resolve the known
@@ -123,10 +156,10 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   - [x] **The first REAL addition: US100, 2026-12-09 03:03 -> 03:44 MYT (the owner chose it and closed the
     terminal): BUILT**, clean from 2022-01-01, every gate passed. Timings and the terminal hang: ROUND5_PLAN §10 "The
     first real addition"; priceData `docs/ADD_SYMBOL.md` "The first real run".
-  - [ ] **The owner adopts US100's costs by hand** (priceData `docs/ADD_SYMBOL.md` "After an addition"; the draft
-    `data/additions/US100/20261209_030321/costs_prepared.md`). Until then ChartLab says "no FTMO cost model yet".
-  - [ ] **The owner's go wanted: the terminal hang on exit** (journal `stopped with 0`, the process alive; the dump
-    launcher waits without limit, and so does the daily refresh). Proposal in priceData `docs/ADD_SYMBOL.md`.
+  - [x] (2026-12-09 afternoon, priceData PR #6) US100's costs ADOPTED: spread 1.65, not the draft's 1.45; priceData
+    `docs/COSTS.md`. ChartLab no longer says "no FTMO cost model yet" for US100.
+  - [x] (2026-12-09 afternoon, priceData PR #6, on the owner's "yes fix the terminal freezing") the terminal hang on
+    exit is FIXED: `scripts/mt5/terminal_exit.ps1` in all six launchers.
 - [x] **Phase 6 (v0.13.0), alerts (2026-12-08), branch `round5-phase6` (from main), PR #12, tag v0.13.0.** Owner 2026-12-08:
   "continue next phase"; also: the 06:30 question = the owner closes the terminal before it now and then (the refresh
   stays); the first real addition waits for the owner to name the symbol and close the terminal ("as suggested"); tags
@@ -289,10 +322,10 @@ allowed for the test.
       "checks every 1 s".
 - [x] (2026-12-09: seen; a window defect fixed in priceData PR #6) After the next real refresh, check the hand-over in priceData: `python scripts/live_sync.py --status`, events
       `"kind": "handover"`, `ok: true`.
-- Ideas, not asked for:
-  - a push channel instead of the page's 1 s poll;
-  - reading a drawn zone file from Python (a `pricedata` helper);
-  - opening a static spec (`?spec=`) in the workstation.
+- Ideas (2026-12-09 evening: the owner took up two of them, now in `docs/ROUND6_PLAN.md`):
+  - a push channel instead of the page's 1 s poll -> F2, the push stream;
+  - opening a static spec (`?spec=`) in the workstation -> F3, static pages in closable tabs;
+  - reading a drawn zone file from Python (a `pricedata` helper) -> ROUND6_PLAN Q9: what decision the owner wants.
 
 ## Questions for the owner
 
@@ -314,7 +347,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 360, about 6 min (Edge for the page tests; 2026-12-08)
+python -m unittest discover -s tests                       # 423 tests (counted 2026-12-09); 400 took 7 min 20 s (Edge for the page tests)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```
