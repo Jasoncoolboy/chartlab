@@ -234,7 +234,7 @@ server is not started with `--live` (one live writer per priceData root).
 | Q6 | The small priceData hook for the stream | yes (its own PR); ChartLab still works without it |
 | Q7 | Drawings made inside a static page tab | kept only while the tab is open (no save) |
 | Q8 | Order | pictures, then the push stream, then page tabs |
-| Q9 | Zones you draw, read from Python: which "decision" do you want? | not built until you say what it should decide |
+| Q9 | Zones you draw, read from Python: which "decision" do you want? | not built until you say what it should decide. **Answered 2026-12-09: "leave it be, later will plan for a feature or as an indicator to integrate the drawing of the zones from python projects. keep in future plan and dont ask for now"** - NEXT-SESSION "Future plan" |
 
 ## 8. Progress and timings
 
