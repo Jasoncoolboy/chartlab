@@ -31,8 +31,10 @@ intermittent test failure please. do the housekeeping accordingly please."
     the price series' bars change. Stress 200 switches: 677-781 throws -> 0 in 600. Conflation kept (off = 7x slower
     zoomed-out paint, 39 -> 281 ms). Tests in `tests/test_round5_fixes.py` fail on v0.14.0 (planted controls).
 - [x] 6. Housekeeping: merged branches round5-phase6 / -phase7 deleted (local + origin); the round-5 umbrella item
-      ticked; the owner's untracked `PROJECT_SUMMARY.md` / `temp.txt` untouched (`temp.txt` holds notes of another
-      project, "Aether Desk": the owner's call).
+      ticked. Owner, later that day: "archive temp.txt and project summary update it accordingly and track it":
+      `temp.txt` (notes of another project, "Aether Desk") -> `archive/temp_2026-12-02_aether-desk-notes.txt`, kept on
+      this PC only (`archive/` is git-ignored: the repo is PUBLIC); `PROJECT_SUMMARY.md` rewritten for v0.14.1 and
+      tracked. priceData's merged branch `first-addition-us100` deleted (local + origin).
 - [x] 7. Release: ChartLab branch `fixes-0.14.1` -> PR, tag v0.14.1; priceData PR #6 merged.
 
 ## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-7 DONE (v0.8.1 to v0.14.0)
