@@ -5,8 +5,9 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
 ## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - COMPLETE (v0.15.0-v0.17.0)
 
-Open: watch the first REAL live run on the push stream (the owner runs the FTMO terminal later) and the priceData
-hand-over (below). Q9 is closed: a future plan, see "Future plan" below (owner 2026-12-09: do not ask).
+Open: watch the first REAL live run on the push stream (the owner runs the FTMO terminal later). The priceData
+hand-over was seen after the PR #6 fix (below). v0.17.1: the saved-pages list shows names. Q9 is closed: a future plan,
+see "Future plan" below (owner 2026-12-09: do not ask).
 
 **Owner (2026-12-09 ~18:30), in short** (the full words are in `docs/ROUND6_PLAN.md` §1):
 - the desktop shortcut runs live, so the owner will use it;
@@ -71,9 +72,12 @@ hand-over (below). Q9 is closed: a future plan, see "Future plan" below (owner 2
 - [x] Phase 3 page tabs (v0.17.0) - DONE 2026-12-09: `pages.py`, `/api/pages`, `/pages/<id>.html`,
   `assets/workstation/pages.js`; `tests/test_round6_pages.py` (8): desk files untouched, planted page refused (+ same-origin
   control), live catch-up on return, reload, 5 digits, a 31 MB page opens in 1.6 s. CHANGELOG 0.17.0. Round 6 complete.
-- [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
-      refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
-      (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
+- [x] **The next real hand-over: SEEN 2026-12-09 23:11** (owner: "pricedata refresh handover complete it if can"). A
+      manual priceData refresh (terminal closed; 34 symbols to 16:17-16:37 server, CLEAN after 1 dump), then
+      `live_sync.py --seconds 20` (terminal closed; the hand-over runs at open): 33 symbols, 33,516 minutes, OHLC
+      differences 0, one-side minutes 0 (the PR #6 window fix holds). 7 symbols `ok: false` from 8 one-tick volume
+      differences, all on the 2026-12-07 terminal attach / re-attach minutes (now replaced by clean). Recorded in
+      priceData's NEXT-SESSION (PR #10, merged).
 
 ## After round 5 (2026-12-09, afternoon): v0.14.1 + priceData PR #6, DONE
 

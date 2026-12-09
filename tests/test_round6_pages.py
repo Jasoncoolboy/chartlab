@@ -104,7 +104,7 @@ class PagesApiTest(unittest.TestCase):
         self.assertEqual(hdr["Content-Security-Policy"], pages.CSP)
         self.assertNotIn("allow-same-origin", pages.CSP)
         st, lst = self.h.json("GET", "/api/pages")
-        self.assertIn(j["id"], [p["id"] for p in lst["pages"]])
+        self.assertIn((j["id"], "My_setups"), [(p["id"], p["name"]) for p in lst["pages"]])
         self.assertIn("exports", lst)
         st, d = self.h.json("DELETE", f"/api/pages/{j['id']}")
         self.assertEqual((st, d), (200, {"deleted": True}))

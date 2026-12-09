@@ -107,9 +107,10 @@ def save(folder: Path, name: str, raw: bytes, kind: str | None = None) -> dict:
 
 
 def entry(p: Path, name: str | None = None, kind: str = "html") -> dict:
+    """A page as listed: its id, and the name shown (the file's name; for a listed file, the id without its hash)."""
     st = p.stat()
-    return {"id": p.stem, "name": name or p.stem, "kind": kind, "size": st.st_size, "t": int(st.st_mtime),
-            "url": f"/pages/{p.name}"}
+    return {"id": p.stem, "name": name or re.sub(r"_[0-9a-f]{8}$", "", p.stem), "kind": kind, "size": st.st_size,
+            "t": int(st.st_mtime), "url": f"/pages/{p.name}"}
 
 
 def listing(folder: Path, exports: Path | None = None) -> dict:
