@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-09
+
+### Fixed
+
+- **Pages › Saved pages** listed each file by its id (`XAUUSD_H1_eab7b126`); it now shows the name (`XAUUSD_H1`), the
+  id stays in the address. Seen when looking at the page tabs in a browser after the release.
+
+### Docs
+
+- Round 6 Q9 closed (owner, 2026-12-09): zones FROM Python projects drawn on the Workstation, as a feature or an
+  indicator, is kept as a future plan (NEXT-SESSION "Future plan"); nothing built, nothing asked.
+- The priceData hand-over after the fix of priceData PR #6 was seen (NEXT-SESSION).
+
 ## [0.17.0] - 2026-12-09
 
 Round 6, Phase 3: static pages in closable tabs (`docs/ROUND6_PLAN.md` §5). Owner, 2026-12-09: "yes opening static chart in workstation would be good maybe like in a tab which can be closed and not disrupt usual analysis and or drawings", then "yes go with defaults" (Q7: a page's own drawings are not saved).

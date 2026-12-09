@@ -5,8 +5,9 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
 ## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - COMPLETE (v0.15.0-v0.17.0)
 
-Open: Q9 (the zones "decision": not built until the owner says what it should decide); watch the first REAL live run
-on the push stream and the next priceData hand-over (both below).
+Open: watch the first REAL live run on the push stream (the owner runs the FTMO terminal later). The priceData
+hand-over was seen after the PR #6 fix (below). v0.17.1: the saved-pages list shows names. Q9 is closed: a future plan,
+see "Future plan" below (owner 2026-12-09: do not ask).
 
 **Owner (2026-12-09 ~18:30), in short** (the full words are in `docs/ROUND6_PLAN.md` §1):
 - the desktop shortcut runs live, so the owner will use it;
@@ -31,7 +32,7 @@ on the push stream and the next priceData hand-over (both below).
   - nine questions with defaults (§7).
 - [x] Docs: the two Phase 5 boxes ticked (done this afternoon); the test count in Resume (423); README's symbol count
       (34); priceData's NEXT-SESSION (the hand-over watch: the owner starts ChartLab from the shortcut).
-- [ ] **Asked:** priceData's untracked `PROJECT_SUMMARY.md` and `SKILL.md` (2026-10-27, out of date) were left as
+- [x] **Asked (answered on the next line):** priceData's untracked `PROJECT_SUMMARY.md` and `SKILL.md` (2026-10-27, out of date) were left as
       they are: priceData's `AGENTS.md` says never edit them. Should they be updated and tracked, as ChartLab's summary
       was?
 - [x] **Owner 2026-12-09: "yes go with defaults, update and track the pricedata files"**: every default Q1-Q9.
@@ -71,9 +72,12 @@ on the push stream and the next priceData hand-over (both below).
 - [x] Phase 3 page tabs (v0.17.0) - DONE 2026-12-09: `pages.py`, `/api/pages`, `/pages/<id>.html`,
   `assets/workstation/pages.js`; `tests/test_round6_pages.py` (8): desk files untouched, planted page refused (+ same-origin
   control), live catch-up on return, reload, 5 digits, a 31 MB page opens in 1.6 s. CHANGELOG 0.17.0. Round 6 complete.
-- [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
-      refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
-      (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
+- [x] **The next real hand-over: SEEN 2026-12-09 23:11** (owner: "pricedata refresh handover complete it if can"). A
+      manual priceData refresh (terminal closed; 34 symbols to 16:17-16:37 server, CLEAN after 1 dump), then
+      `live_sync.py --seconds 20` (terminal closed; the hand-over runs at open): 33 symbols, 33,516 minutes, OHLC
+      differences 0, one-side minutes 0 (the PR #6 window fix holds). 7 symbols `ok: false` from 8 one-tick volume
+      differences, all on the 2026-12-07 terminal attach / re-attach minutes (now replaced by clean). Recorded in
+      priceData's NEXT-SESSION (PR #10, merged).
 
 ## After round 5 (2026-12-09, afternoon): v0.14.1 + priceData PR #6, DONE
 
@@ -364,7 +368,16 @@ allowed for the test.
 - Ideas (2026-12-09 evening: the owner took up two of them, now in `docs/ROUND6_PLAN.md`):
   - a push channel instead of the page's 1 s poll -> F2, the push stream;
   - opening a static spec (`?spec=`) in the workstation -> F3, static pages in closable tabs;
-  - reading a drawn zone file from Python (a `pricedata` helper) -> ROUND6_PLAN Q9: what decision the owner wants.
+  - reading a drawn zone file from Python (a `pricedata` helper) -> ROUND6_PLAN Q9 -> closed 2026-12-09: the owner
+    will plan zones FROM Python projects on the charts later ("Future plan" above).
+
+## Future plan (not started; the owner plans it later, do not ask)
+
+- **Zones from Python projects on the Workstation charts** (owner, 2026-12-09, answering round 6 Q9: "leave it be,
+  later will plan for a feature or as an indicator to integrate the drawing of the zones from python projects. keep in
+  future plan and dont ask for now"). A system such as engulfingCore would hand its zones (EG / EF, S/R) to the
+  Workstation, drawn as a feature or as an indicator. Planned together with the owner when they bring it up; nothing
+  is built and no question is pending. (Q9's "decision" is dropped.)
 
 ## Questions for the owner
 
