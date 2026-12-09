@@ -30,6 +30,9 @@ API (every time is UTC epoch seconds)::
     POST /api/setups/parse                           {clock, symbol, timeframe, rows} -> the same, for pasted rows
     POST /api/export                                 {symbol, timeframes, from, to, zones, trades, title} -> static page
     GET  /exports/{name}.html                        an exported page
+    POST /api/pages?name=&kind=html|spec             keep a static page (raw HTML, or a spec JSON rendered) for a tab
+    GET  /api/pages                 DELETE /api/pages/{id}   the saved pages + the exports; delete a saved page
+    GET  /pages/{id}.html                            a saved page (CSP sandbox: no same-origin, never the desk's API)
     GET  /api/alerts                POST same        alerts + the engine's status / make one (alerts.py)
     PUT  /api/alerts/{id}           DELETE same      pause / resume / edit / remove one (an edit re-arms it)
     POST /api/alerts/{id}/clone                      a copy, armed now
@@ -92,8 +95,8 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import (__version__, adding, alerts, chart, feeds, pictures, pricedata, setups, setups_io, sources, stream,
-               terminal, watchlists)
+from . import (__version__, adding, alerts, chart, feeds, pages, pictures, pricedata, setups, setups_io, sources,
+               stream, terminal, watchlists)
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -144,7 +147,7 @@ class Workspace:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        for sub in ("drawings", "setups", "exports", "alerts", "practice"):
+        for sub in ("drawings", "setups", "exports", "alerts", "practice", "pages"):
             (self.path / sub).mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
 
@@ -404,6 +407,36 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 raise HttpError(404, "not found")
             self._send(200, p.read_bytes(), STATIC_TYPES[p.suffix], cache=p.suffix not in (".html",))
 
+        def _page(self, p: Path):
+            """A saved page, sandboxed by its own header too (opened outside the Workstation's frame)."""
+            body = p.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", STATIC_TYPES[".html"])
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", pages.CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            try:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                self.close_connection = True
+
+        def _upload_page(self, q):
+            """``POST /api/pages``: the raw page (or spec) as the body, up to ``pages.PAGE_MAX``."""
+            try:
+                n = int(self.headers.get("Content-Length") or -1)
+            except ValueError:
+                n = -1
+            if n < 0:
+                raise HttpError(411, "send the page with a Content-Length")
+            if n > pages.PAGE_MAX:
+                raise HttpError(413, f"the page is over {pages.PAGE_MAX // 1024 // 1024} MB")
+            raw = self.rfile.read(n) if n else b""
+            self._body_read = True
+            return pages.save(ws.path / "pages", _str(q, "name", "page") or "page", raw, kind=_str(q, "kind"))
+
         def _stream(self, q):
             """``GET /api/stream``: Server-Sent Events until the page goes away, the hub drops the stream (the page
             stopped reading) or the server stops. No Content-Length: the connection closes with the stream."""
@@ -457,6 +490,18 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     return self._static("index.html")
                 if path.startswith("/ws/"):
                     return self._static(path[4:])
+                if path.startswith("/pages/lib/"):
+                    name = path[len("/pages/lib/"):]
+                    if name not in pages.LIB_FILES:
+                        raise HttpError(404, "not found")
+                    return self._send(200, (ROOT / "assets" / name).read_bytes(), STATIC_TYPES[".js"], cache=True)
+                if path.startswith("/pages/") and path.endswith(".html"):
+                    pp = pages.path_of(ws.path / "pages", path[len("/pages/"):-5])
+                    if not pp.exists():
+                        raise HttpError(404, "no such page (deleted?)")
+                    return self._page(pp)
+                if path == "/api/pages":
+                    return self._json(pages.listing(ws.path / "pages", ws.path / "exports"))
                 if path.startswith("/exports/") and path.endswith(".html"):
                     p = ws.file("exports", path[len("/exports/"):-5], ".html")
                     if not p.exists():
@@ -588,6 +633,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     raise HttpError(403, "cross-origin writes are refused")
                 url = urlsplit(self.path)
                 path = url.path
+                requests.add(path)
                 body = self._body()
                 if path == "/api/setup-review":
                     name = setup_name(_str(parse_qs(url.query), "name", ""))
@@ -654,8 +700,11 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
             try:
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
-                path = urlsplit(self.path).path
+                url = urlsplit(self.path)
+                path = url.path
                 requests.add(path)
+                if path == "/api/pages":
+                    return self._json(self._upload_page(parse_qs(url.query)))
                 body = self._body()
                 if path == "/api/setups/parse":
                     if not isinstance(body, dict):
@@ -720,9 +769,12 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
                 path = urlsplit(self.path).path
+                requests.add(path)
                 if path.startswith("/api/alerts/"):
                     store.delete(path.rsplit("/", 1)[1])
                     return self._json({"ok": True})
+                if path.startswith("/api/pages/"):
+                    return self._json({"deleted": pages.delete(ws.path / "pages", path.rsplit("/", 1)[1])})
                 raise HttpError(404, "not found")
             except Exception as exc:                     # noqa: BLE001
                 return self._fail(exc)

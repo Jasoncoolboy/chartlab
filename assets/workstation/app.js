@@ -76,6 +76,7 @@
   var cells = [];
   var R = null;                                    // replay state, null when live
   var SU = null;                                    // the Setups tab (setups.js, round 5 Phase 7)
+  var PG = null;                                    // static pages in tabs (pages.js, round 6 Phase 3)
   var bc = ("BroadcastChannel" in window) ? new BroadcastChannel("chartlab-ws") : null;
   var lastTool = {};
   var saveTimer = null, toastTimer = null, syncing = 0;
@@ -1555,7 +1556,7 @@
       trades: trades.map(function (t) { var o = {}; Object.keys(t).forEach(function (k) { if (t[k] != null) o[k] = t[k]; }); return o; }),
       name: name, tz: S.tz, title: c.cfg.symbol + " " + c.cfg.tf, pre_clean: S.preClean }).then(function (j) {
       toast("static page: " + j.path + (j.skipped.length ? " (built timeframes left out: " + j.skipped.join(", ") + ")" : ""));
-      if (noOpen !== true) window.open(j.url, "_blank");
+      if (noOpen !== true) { if (PG) PG.open({ id: "export_" + j.name, name: j.name, url: j.url }); else window.open(j.url, "_blank"); }
       return j;
     }).catch(function (e) { toast("export: " + e.message, true); throw e; });
   }
@@ -2328,6 +2329,7 @@
     $("btnReplay").onclick = replayToggle;
     $("btnGoto").onclick = gotoDate;
     $("btnExport").onclick = function () { exportStatic().catch(function () { /* toasted */ }); };
+    $("btnPages").onclick = function () { if (PG) PG.menu($("btnPages")); };
     $("btnWindow").onclick = openWindow;
     $("btnHelp").onclick = help;
     $("mClose").onclick = closeModal;
@@ -2350,6 +2352,7 @@
     document.addEventListener("pointerdown", function (e) { if (!$("pop").contains(e.target)) hidePop(); }, true);
     window.addEventListener("keydown", function (e) {
       if (isTyping(e)) return;
+      if (PG && PG.front()) return;                   // a static page in front: the desk's keys must not act unseen
       var c = activeCell(), k = e.key, mod = e.ctrlKey || e.metaKey;
       if (!$("modal").classList.contains("hide")) { if (k === "Escape") closeModal(); return; }
       if (WL && WL.onKey(e)) { e.preventDefault(); return; }
@@ -2392,13 +2395,21 @@
   var LIVE = { on: false, status: null, busy: false, last: 0 };
   var ST = null;                                   // the push stream (stream.js), live mode only
   function streamOk() { return !!(ST && ST.ok()); }
+  /** The desk is out of sight: the window hidden, or a static page's tab in front (pages.js). Live charts then skip
+   *  painting; they are marked and catch up when shown. */
+  function deskHidden() { return document.hidden || !!(PG && PG.front()); }
+  /** Charts in front again: every live chart takes what came meanwhile now, not at the next tick. */
+  function deskShown() {
+    if (!LIVE.on || document.hidden) return;
+    cells.forEach(function (c) { if (c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging) c.liveStep().catch(function () { /* next tick */ }); });
+  }
   /** Every second: each chart that follows the newest bars takes its new bars and the forming one (/api/live). While
    *  the push stream is healthy (stream.js) it delivers them instead, and only a chart it could not serve (marked
    *  `liveDirty`: busy, hidden, or a message over a gap) asks here. */
   function liveTick() {
     if (!LIVE.on) return;
     var pushed = streamOk();
-    var jobs = document.hidden ? [] : cells.filter(function (c) { return c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging && (!pushed || c.liveDirty); });
+    var jobs = deskHidden() ? [] : cells.filter(function (c) { return c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging && (!pushed || c.liveDirty); });
     var p = jobs.length ? Promise.all(jobs.map(function (c) { return c.liveStep(); })) :
       (!pushed && Date.now() - LIVE.last > 5000 && activeCell() ? api("/api/live?symbol=" + activeCell().cfg.symbol + "&tf=M1").then(function (j) { LIVE.status = j.status; }) : Promise.resolve());
     if (jobs.length || Date.now() - LIVE.last > 5000) LIVE.last = Date.now();
@@ -2461,6 +2472,7 @@
       api: api, put: put, post: post, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
       reloadSymbols: reloadSymbols, termBanner: function () { paintTermBanner(); },
       live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; }, streamOk: streamOk,
+      deskShown: function () { deskShown(); },
       del: del, lastPrice: lastPrice, kindLabel: function (k) { return KIND_LABEL[k] || k; }, off: function () { return OFF; },
       utcDrawing: function (d) { return shiftDrawing(d, -OFF); }, addHLine: addHLine, showAt: showAt,
       showSetup: showSetup, fmtNet: fmtNet, pasteSetups: function () { pasteSetups(); },
@@ -2493,6 +2505,7 @@
       WL = window.ChartLabWatch.install(deskContext());
       AL = window.ChartLabAlerts.install(deskContext());
       SU = window.ChartLabSetups.install(deskContext());
+      PG = window.ChartLabPages ? window.ChartLabPages.install(deskContext()) : null;
       $("stFeed").textContent = INFO.feed + " · ChartLab " + INFO.version + (WIN !== "main" ? " · window " + WIN : "");
       var saved = r[2].layout && r[2].layout.windows && r[2].layout.windows[WIN], local = null;
       LAYOUT_LAST = r[2].layout && r[2].layout.windows ? r[2].layout : null;
@@ -2516,7 +2529,7 @@
       buildTools(); buildSide(); bind(); DESK.start(); buildGrid(); paintMax(); paintFavBar(); paintSave();
       if (QS.get("symbol") && QS.get("t") && isFinite(+QS.get("t")) && cells[0]) cells[0].load(+QS.get("t"));   // an alert message's link
       WL.load().then(function () { paintWatch(); }).catch(function (e) { toast("watchlist: " + e.message, true); });
-      AL.start(); SU.start();
+      AL.start(); SU.start(); if (PG) PG.start(QS);
       LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); startStream(); }
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
@@ -2531,7 +2544,8 @@
       cells: function () { return cells; }, live: function () { return LIVE.on; },
       quoteSymbols: function () { return WL && WL.streamQuotes ? WL.streamQuotes() : []; },
       alertSeq: function () { return AL && AL.seq ? AL.seq() : null; },
-      wantDistance: function () { return !!(AL && AL.wantDistance && AL.wantDistance()); }
+      wantDistance: function () { return !!(AL && AL.wantDistance && AL.wantDistance()); },
+      hidden: deskHidden
     });
     ST.on("status", function (st) { LIVE.status = st; LIVE.last = Date.now(); paintLive(); });
     ST.on("hello", function (j) { if (AL && AL.hello) AL.hello(j); });
@@ -2576,6 +2590,7 @@
     desk: function () { return DESK; },
     watch: function () { return WL; },
     stream: function () { return ST; },
+    pages: function () { return PG; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },

@@ -65,7 +65,15 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
   - [ ] **Watch the first REAL live run on the stream** (the FTMO terminal was closed at release, so it was proven on
         priceData's fake terminal and real LiveSync only): in the owner's window `WS.debug().live.stream` should show
         `ok: true`, `lagMedianMs` in tens of ms, no `fallbacks`; `/api/info` -> `stream.wakeups.pass` growing.
-- [ ] Phase 3 page tabs (v0.17.0) - after Phase 2.
+- [ ] Phase 3 page tabs (v0.17.0) - IN PROGRESS on branch `round6-phase3` (WIP commit, 2026-12-09). Done: `pages.py`
+  (save / render a spec / list / delete, CSP sandbox), server routes (`POST/GET /api/pages`, `DELETE /api/pages/{id}`,
+  `/pages/{id}.html`, `/pages/lib/`), `assets/workstation/pages.js` (tab strip, sandboxed frames, Pages menu, drop a file,
+  Export opens in a tab, `?page=`, tabs kept in the window's layout `pages`, desk keys off + top-bar controls show Charts
+  first, live charts skip painting behind a page and catch up on return), `tests/test_round6_pages.py` 8/8 pass
+  (planted page refused on PUT / POST / read / storage with a same-origin control; 31.0 MB page opens in 1.6 s; back on
+  the charts live bars catch up in ~265 ms). NEXT: run the FULL suite (`python -m pytest tests -q`, ~11 min), docs
+  (README Workstation + API list + file tree, CHANGELOG 0.17.0, ROUND6_PLAN section 8 Phase 3, CLAUDE.md, AGENTS.md),
+  `__init__.py` 0.17.0, PR, merge, annotated tag v0.17.0, push; memory `chartlab-workstation.md`.
 - [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
       refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
       (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
