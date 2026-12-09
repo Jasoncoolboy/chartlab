@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-09
+
+Round 6, Phase 3: static pages in closable tabs (`docs/ROUND6_PLAN.md` §5). Owner, 2026-12-09: "yes opening static chart in workstation would be good maybe like in a tab which can be closed and not disrupt usual analysis and or drawings", then "yes go with defaults" (Q7: a page's own drawings are not saved).
+
+### Added
+
+- **Page tabs** (`assets/workstation/pages.js`): a strip above the desk once a page is open. **Charts** (the desk) is always first and never closed. Each opened page has a tab with × (a middle click closes it too).
+- **Opening a page:**
+  - **Pages** in the top bar: *Open file…* (`.html` pages, `.json` specs, several at once), *Saved pages and exports…* (open, delete a saved page's file);
+  - drop a `.html` / `.json` file anywhere on the Workstation;
+  - **Export** now opens its page in a tab (it used to open a browser tab);
+  - `?page=<id>` in the address.
+- **`pages.py`** + routes:
+  - `POST /api/pages?name=&kind=html|spec` keeps the raw page (up to 64 MB) in `workspace/pages/<id>.html`; a spec is checked (`chart.validate`, a bad one refused by name) and rendered with the library inlined. `id` = the name's slug + the first 8 hex digits of the content's SHA-256, so the same file twice is one page.
+  - `GET /api/pages` (the saved pages + the exports, newest first), `DELETE /api/pages/{id}`, `GET /pages/{id}.html`, `GET /pages/lib/lightweight-charts.standalone.production.js` (for a page rendered with `lib/`).
+  - Refused: not HTML, not UTF-8, empty, over 64 MB (413), a bad spec, a bad id or a path out of the folder (400), another origin (403).
+- Open tabs are kept with the window's layout (`pages`), so they come back after a reload or a restart (the desk in front).
+
+### Isolation
+
+- Each page runs in `<iframe sandbox="allow-scripts allow-downloads allow-popups">` WITHOUT same-origin, and the server sends the same sandbox as a Content-Security-Policy (a page opened on its own is sandboxed too). Its requests carry `Origin: null` and are refused; it cannot read the desk's storage. Its own drawings stay in the page and go with the tab.
+- While a page is in front:
+  - the desk's keys do nothing (Delete, `/`, Shift+B... would act on charts you cannot see);
+  - a top-bar control (symbol, timeframe, Alert, Replay, Layout, Go to...) first brings Charts to the front, then acts; Pages, ⚙ and ? stay on the page;
+  - live charts skip painting: a pushed bar marks the chart, and the moment Charts is in front again every live chart takes what came meanwhile (not at the next tick). Live data, alerts, the watchlist and the push stream keep running.
+- Closing a tab removes its frame (the page's memory goes with it).
+
+### Tests
+
+`tests/test_round6_pages.py` (8; headless Edge, a temp workspace and a free port).
+- The API: kept, served sandboxed, listed, deleted; the same file twice is one page; a spec rendered (library inlined) and a bad one refused by name; every refusal.
+- Open (a dropped file, Export), switch back and forth, close: the drawings and alerts files are byte-identical and the window's layout is the same but for `pages` and its save stamp. Delete and `/` do nothing while a page is in front; **control:** with the desk in front the same keys do act.
+- **Planted page:** after its tab is saved it tries to PUT `/api/layout`, POST an alert, read `/api/layout` and read `localStorage`: all four are refused and the layout and alerts files stay byte-identical. **Control (power):** the same writes from the desk's own origin go through.
+- Live bars handed in while a page is in front are not painted then (the chart is marked) and are on the chart, equal to the feed, as soon as Charts is shown.
+- Tabs come back after a reload; `?page=` opens one; a EURUSD page shows 5 decimals.
+
+| measured on this PC, 2026-12-09 (`tests/test_round6_pages.py`, headless Edge) | |
+|---|---|
+| a 34.4 MB spec (real EURUSD M1 + M5 + M15) kept and rendered into a 31.0 MB page | 2.8 s |
+| that page opened in its tab (the frame's load event) | 1.6 s |
+| back on Charts: live bars handed in meanwhile on the chart (the test checks every 0.25 s) | 0.26-0.27 s |
+| ChartLab's whole suite (472 tests) | 11 min 0 s |
+
 ## [0.16.0] - 2026-12-09
 
 Round 6, Phase 2: the push stream (`docs/ROUND6_PLAN.md` §4). Owner, 2026-12-09: "whats the usefulness of push stream rather than polling? if better efficiency please do proceed to do that. ofcourse always would prefer the live version", then "yes go with defaults" (Q6: the priceData hook in its own PR; Q8: pictures, then the stream, then page tabs). Needs priceData PR #9 (`LiveSync.wait_pass`, merged first); with an older priceData the hub looks every 200 ms.

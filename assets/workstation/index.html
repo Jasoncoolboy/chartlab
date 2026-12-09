@@ -44,7 +44,8 @@
     <button class="tb" id="btnSync" title="What the charts share">Sync</button>
     <button class="tb" id="btnReplay" title="Bar replay (Shift+R)">Replay</button>
     <button class="tb" id="btnGoto" title="Go to date (Alt+G)">Go to</button>
-    <button class="tb" id="btnExport" title="Freeze this chart as a static ChartLab page">Export</button>
+    <button class="tb" id="btnExport" title="Freeze this chart as a static ChartLab page (it opens in a tab)">Export</button>
+    <button class="tb" id="btnPages" title="Static pages in tabs: open a .html page or a .json spec, saved pages, exports (or drop a file here)">Pages</button>
     <button class="tb" id="btnShot" title="Screenshot of the active chart (PNG)">&#128247;</button>
     <button class="tb" id="btnWindow" title="Open another synced window (second screen)">New window</button>
     <button class="tb" id="btnFocus" title="Focus mode: only the charts (Shift+F; Esc leaves)">&#9974;</button>
@@ -53,7 +54,9 @@
   </header>
   <div id="focusHot" title="Show the top bar"></div>
   <div id="termBanner" class="hide"></div>
+  <div id="pageTabs" class="hide"></div>
   <div id="main">
+    <div id="pages"></div>
     <nav id="tools"></nav>
     <div id="favBar" class="hide"></div>
     <div id="grid"></div>
@@ -126,6 +129,7 @@
 <script src="/ws/alerts.js"></script>
 <script src="/ws/setups.js"></script>
 <script src="/ws/stream.js"></script>
+<script src="/ws/pages.js"></script>
 <script src="/ws/app.js"></script>
 </body>
 </html>

@@ -84,7 +84,7 @@
       X.cells().forEach(function (c) {
         if (c.cfg.symbol + ":" + c.cfg.tf !== j.id) return;
         var ld = c.lastDone();
-        if (document.hidden || j.after == null || ld == null || ld < j.after || !c.liveTake(j, c.ver)) {
+        if ((X.hidden ? X.hidden() : document.hidden) || j.after == null || ld == null || ld < j.after || !c.liveTake(j, c.ver)) {
           c.liveDirty = true; T.stats.deferred++; return;
         }
         T.stats.applied++;

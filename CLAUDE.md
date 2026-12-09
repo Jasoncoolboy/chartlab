@@ -51,6 +51,11 @@ v0.16.0: the push stream. `stream.py` (one hub thread woken by priceData's `Live
 Server-Sent Events `GET /api/stream`, one per live window, bounded queues) and `assets/workstation/stream.js` (a
 message over a gap is never applied: the chart asks `/api/live`; polling is the fallback). Proven equal to polling
 and the feed with a planted dropped bar (`tests/test_round6_stream.py`).
+v0.17.0: page tabs. `pages.py` keeps a page (or renders a spec) in `workspace/pages/`, served at `/pages/<id>.html`
+with a sandbox CSP; `assets/workstation/pages.js` shows it in `<iframe sandbox>` WITHOUT same-origin (never add
+`allow-same-origin`: the page could then write the desk's layout / drawings / alerts). While a page is in front the
+desk's keys are off, a top-bar control shows Charts first, live charts skip painting and catch up on return. Proven by
+byte-identical desk files and a planted page with a same-origin control (`tests/test_round6_pages.py`).
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 
