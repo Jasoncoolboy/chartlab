@@ -3,7 +3,10 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - APPROVED, IN PROGRESS
+## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - COMPLETE (v0.15.0-v0.17.0)
+
+Open: Q9 (the zones "decision": not built until the owner says what it should decide); watch the first REAL live run
+on the push stream and the next priceData hand-over (both below).
 
 **Owner (2026-12-09 ~18:30), in short** (the full words are in `docs/ROUND6_PLAN.md` §1):
 - the desktop shortcut runs live, so the owner will use it;
@@ -65,15 +68,9 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
   - [ ] **Watch the first REAL live run on the stream** (the FTMO terminal was closed at release, so it was proven on
         priceData's fake terminal and real LiveSync only): in the owner's window `WS.debug().live.stream` should show
         `ok: true`, `lagMedianMs` in tens of ms, no `fallbacks`; `/api/info` -> `stream.wakeups.pass` growing.
-- [ ] Phase 3 page tabs (v0.17.0) - IN PROGRESS on branch `round6-phase3` (WIP commit, 2026-12-09). Done: `pages.py`
-  (save / render a spec / list / delete, CSP sandbox), server routes (`POST/GET /api/pages`, `DELETE /api/pages/{id}`,
-  `/pages/{id}.html`, `/pages/lib/`), `assets/workstation/pages.js` (tab strip, sandboxed frames, Pages menu, drop a file,
-  Export opens in a tab, `?page=`, tabs kept in the window's layout `pages`, desk keys off + top-bar controls show Charts
-  first, live charts skip painting behind a page and catch up on return), `tests/test_round6_pages.py` 8/8 pass
-  (planted page refused on PUT / POST / read / storage with a same-origin control; 31.0 MB page opens in 1.6 s; back on
-  the charts live bars catch up in ~265 ms). NEXT: run the FULL suite (`python -m pytest tests -q`, ~11 min), docs
-  (README Workstation + API list + file tree, CHANGELOG 0.17.0, ROUND6_PLAN section 8 Phase 3, CLAUDE.md, AGENTS.md),
-  `__init__.py` 0.17.0, PR, merge, annotated tag v0.17.0, push; memory `chartlab-workstation.md`.
+- [x] Phase 3 page tabs (v0.17.0) - DONE 2026-12-09: `pages.py`, `/api/pages`, `/pages/<id>.html`,
+  `assets/workstation/pages.js`; `tests/test_round6_pages.py` (8): desk files untouched, planted page refused (+ same-origin
+  control), live catch-up on return, reload, 5 digits, a 31 MB page opens in 1.6 s. CHANGELOG 0.17.0. Round 6 complete.
 - [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
       refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
       (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
@@ -389,7 +386,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 464 tests (v0.16.0, 2026-12-09): 10 min 35 s (Edge for the page tests)
+python -m unittest discover -s tests                       # 472 tests (v0.17.0, 2026-12-09): 11 min 0 s (Edge for the page tests)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```

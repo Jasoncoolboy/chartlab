@@ -276,7 +276,23 @@ window, wake-up, HTTP, fallback and back, pushed alerts, priceData's real LiveSy
 | priceData's REAL LiveSync (its fake terminal): a pass to the stream, the pass itself included | - | 23 ms |
 | one hub pass (status, 1 chart, events, quotes) | - | 3.5-5 ms |
 
-Found while measuring: a pushed alert first looked ~250 ms slow. Timed inside the page it is 4-11 ms; the rest was the
+### Phase 3, page tabs: v0.17.0 (2026-12-09)
+
+Done as planned (section 5): `pages.py`, `/api/pages`, `/pages/<id>.html`, `assets/workstation/pages.js`. What changed:
+CHANGELOG 0.17.0. Differences from the plan: "Open page…" is the **Pages** menu (*Open file…*, *Saved pages and
+exports…*: the Exports list is in that dialog); the server also sends the sandbox as a Content-Security-Policy; while a
+page is in front the desk's keys are off and a top-bar control brings Charts back first (neither was in the plan: both
+would act on charts the owner cannot see). Tests `tests/test_round6_pages.py` (8): the desk's files untouched by
+open / switch / close (with a key control), a planted page refused on two writes, a read and the storage with a
+same-origin control, live catch-up on return, reload, `?page=`, 5 digits, a 31 MB page.
+
+| measured on this PC, 2026-12-09 (`tests/test_round6_pages.py`, headless Edge) | |
+|---|---|
+| a 34.4 MB spec (real EURUSD M1 + M5 + M15) kept and rendered into a 31.0 MB page | 2.8 s |
+| that page opened in its tab (the frame's load event) | 1.6 s |
+| back on Charts: live bars handed in meanwhile on the chart (checked every 0.25 s) | 0.26-0.27 s |
+
+Phase 2 note. Found while measuring: a pushed alert first looked ~250 ms slow. Timed inside the page it is 4-11 ms; the rest was the
 test's own polling over the DevTools connection plus the page drawing the alert's card. The sockets got TCP_NODELAY
 anyway (two stream messages inside Windows' delayed-ACK window would wait up to 200 ms).
 
