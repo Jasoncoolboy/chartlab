@@ -15,10 +15,13 @@ Rules:
 * The static viewers stay on lightweight-charts 4.2.0 (engulfingCore calls v4 APIs); the workstation uses 5.3.0.
 * The working tree is CRLF (index LF): patch files with a Python bytes script that keeps CRLF, never a shell heredoc
   with backslashes. Never hand an MSYS `/c/...` path to Python.
+* Alert pictures (v0.15.0, `pictures.py`): the headless driver is `browser.py` (`tests/cdp.py` re-exports it); a
+  picture never draws a bar after the fire (`tests/test_round6_pictures.py` cuts the data at the fire, with a
+  planted leak). Picture tests send to a local fake endpoint only.
 
 Resume:
 ```bash
-python -m unittest discover -s tests          # 420 pass, about 8 minutes
+python -m unittest discover -s tests          # 448 pass, about 9.5 minutes
 python run.py serve --open                    # the workstation; --live with the FTMO terminal open
 ```
 The owner starts it from the desktop shortcut **ChartLab** (`scripts\ChartLab.ps1`). A test of the launcher uses
