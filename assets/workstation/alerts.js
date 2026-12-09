@@ -72,33 +72,44 @@
         repaint(); paintSide();
       }).catch(function () { /* the server may be restarting */ });
     }
+    /** New fired events (a poll's answer or the push stream's message): each one once, by its sequence. */
+    function takeEvents(j) {
+      var fresh = (j.events || []).filter(function (ev) { return A.seq == null || ev.seq > A.seq; })
+        .sort(function (a, b) { return a.seq - b.seq; });
+      if (fresh.length) {
+        fresh.forEach(function (ev) { A.seq = Math.max(A.seq || 0, ev.seq); A.events.unshift(ev); });
+        notifyAll(fresh);
+        A.events = A.events.slice(0, 50);
+        refresh();
+        if (A.tab === "log" && X.side() === "alerts") loadLog(true);
+      } else if (j.seq != null && A.seq != null && j.seq < A.seq) A.seq = j.seq;   // the server restarted with a shorter log
+    }
+    /** Every second in live mode (4 s otherwise); while the push stream is healthy it brings the events instead. */
     function poll() {
       if (A.seq == null) { refresh().then(function () { setTimeout(poll, 4000); }); return; }
-      X.api("/api/alerts/events?since=" + A.seq).then(function (j) {
-        if (j.events.length) {
-          j.events.forEach(function (ev) { A.seq = Math.max(A.seq, ev.seq); A.events.unshift(ev); });
-          notifyAll(j.events);
-          A.events = A.events.slice(0, 50);
-          refresh();
-          if (A.tab === "log" && X.side() === "alerts") loadLog(true);
-        } else if (j.seq < A.seq) A.seq = j.seq;            // the server restarted with a shorter log
-      }).catch(function () { /* retry next tick */ }).then(function () { setTimeout(poll, X.live() ? 1000 : 4000); });
+      if (X.streamOk && X.streamOk()) { setTimeout(poll, 1000); return; }
+      X.api("/api/alerts/events?since=" + A.seq).then(takeEvents)
+        .catch(function () { /* retry next tick */ }).then(function () { setTimeout(poll, X.live() ? 1000 : 4000); });
     }
     /** The distance of each one-symbol price alert from the price now (the list, period-level lines on the charts). */
+    function wantDistance() {
+      return !document.hidden && (X.side() === "alerts" || A.list.some(function (a) { return a.geom.kind === "period" && !a.scope && (a.status === "active" || a.status === "paused"); }));
+    }
+    function takeDistance(j) {
+      var moved = Object.keys(j.distance).some(function (id) {
+        var a = byId(id), o = A.dist[id], n = j.distance[id];
+        return a && a.geom.kind === "period" && (!o || o.level !== n.level);
+      });
+      A.dist = j.distance;
+      if (moved) repaint();
+      paintDistances();
+    }
+    /** Every 2 s in live mode while wanted (10 s otherwise); while the push stream is healthy it brings them. */
     function pollDistance() {
       clearTimeout(A.distT);
-      var want = X.side() === "alerts" || A.list.some(function (a) { return a.geom.kind === "period" && !a.scope && (a.status === "active" || a.status === "paused"); });
       var next = function () { A.distT = setTimeout(pollDistance, X.live() ? 2000 : 10000); };
-      if (!want || document.hidden) { next(); return; }
-      X.api("/api/alerts/distance").then(function (j) {
-        var moved = Object.keys(j.distance).some(function (id) {
-          var a = byId(id), o = A.dist[id], n = j.distance[id];
-          return a && a.geom.kind === "period" && (!o || o.level !== n.level);
-        });
-        A.dist = j.distance;
-        if (moved) repaint();
-        paintDistances();
-      }).catch(function () { /* next time */ }).then(next);
+      if (!wantDistance() || (X.streamOk && X.streamOk())) { next(); return; }
+      X.api("/api/alerts/distance").then(takeDistance).catch(function () { /* next time */ }).then(next);
     }
 
     // ---------------------------------------------------------------- a fired alert: card, notification, sound
@@ -887,6 +898,8 @@
       refresh: refresh, dialog: dialog, channels: channels, paintSide: paintSide, paintLines: paintLines, attach: attach, onCross: onCross,
       shapes: shapes, menuItems: menuItems, drawingItems: drawingItems, play: play,
       list: function () { return A.list; },
+      seq: function () { return A.seq; }, wantDistance: wantDistance, takeEvents: takeEvents, takeDistance: takeDistance,
+      hello: function (j) { if (j.seq != null && A.seq != null && j.seq < A.seq) A.seq = j.seq; },
       followsDrawingOn: function (sym) { return A.list.some(function (a) { return a.drawing && a.symbol === sym; }); },
       openLog: openLog,
       debug: function () {

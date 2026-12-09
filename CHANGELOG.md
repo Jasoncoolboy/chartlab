@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
+Round 6, Phase 2: the push stream (`docs/ROUND6_PLAN.md` §4). Owner, 2026-12-09: "whats the usefulness of push stream rather than polling? if better efficiency please do proceed to do that. ofcourse always would prefer the live version", then "yes go with defaults" (Q6: the priceData hook in its own PR; Q8: pictures, then the stream, then page tabs). Needs priceData PR #9 (`LiveSync.wait_pass`, merged first); with an older priceData the hub looks every 200 ms.
+
+### Added
+
+- **`GET /api/stream`** (`stream.py`), live mode only: Server-Sent Events, one connection per window. Each message carries only what changed:
+  - `bars`: per chart, the `/api/live` answer plus `id` and `after`;
+  - `events` (fired alerts), `quotes` (only the changed ones), `distance` (every 2 s while wanted), `status` (on change);
+  - `hello` first, `ping` every 15 s when nothing else went.
+- **One hub thread** computes every stream's messages, each answer once per pass.
+  - It wakes when priceData's live layer ends a pass (`LiveSync.wait_pass`) and when an alert is logged (the alert store's new `listeners`).
+  - Each stream has a bounded queue (200): a window that stops reading loses only its own stream, and the hub never waits for it.
+- **The page** (`assets/workstation/stream.js`):
+  - The stream is opened in live mode and opened again when what it needs changes (charts, the watchlist's symbols, the alert sequence, distances). Each time it starts from each chart's last complete bar.
+  - A `bars` message is applied only when the chart holds the bar it continues from (`after`) and can take it now. Otherwise the chart is marked and asks `/api/live` itself: a message is never applied over a gap. A hidden window keeps its stream and catches up when shown.
+  - While the stream is healthy, the 1 s `/api/live`, `/api/alerts/events` and the 2 s / 5 s distance and quote polls are skipped.
+  - Fallback: 20 s without a message, or 3 errors in a row, sends the page back to polling; the stream is tried again every 30 s. `?stream=0` keeps a window on polling. `/api/info` has `stream` (available, passes, wake-ups).
+- `srv.requests`: requests per path (the before / after measure).
+
+### Changed
+
+- The server's sockets use TCP_NODELAY (`disable_nagle_algorithm`): a stream message is one small write and should not wait for the previous one's ACK.
+- `app.js`: `Cell.lastDone()` and `Cell.liveTake()` (the `rev` reload and the bars, shared by polling and the stream).
+
+### Tests
+
+`tests/test_round6_stream.py` (16).
+- **Same bars both ways:** fed by the stream, a chart ends equal to a chart fed by polling and to the feed's bars + forming bar at every step. This is checked on M1 / M5 / H1 / D1 and on the page in headless Edge, with no `/api/live` call needed.
+- **Power:** a PLANTED hub that drops one bar of a burst fails the same check, in Python and on the page; polling stays right.
+- Reconnect, and a new server every third step: nothing lost or doubled.
+- Messages:
+  - `rev`, status, events once each, quotes only when changed, distances every 2 s;
+  - a page from before a restart (a sequence past the store's) is not replayed.
+- A stalled window is dropped (queue full) without slowing the hub.
+- Wake-up: 2 ms with `wait_pass`, about 105 ms with a 200 ms look; with priceData's REAL LiveSync on its fake terminal, each pass reaches the stream.
+- HTTP:
+  - Server-Sent Events with no Content-Length;
+  - refusals: 400 for bad charts, 403 for another origin, 409 without live mode;
+  - closing the server ends every stream and the hub's threads.
+- The page: fallback to polling and back; pushed alerts with no poll.
+
+| measured on this PC, 2026-12-09 (`tests/test_round6_stream.py`, real EURUSD bars, headless Edge) | polling (v0.15.0) | push stream (v0.16.0) |
+|---|---|---|
+| requests per minute, one live window, nothing changing | 138-144 | 6 (the Setups inbox list, not part of the stream) |
+| a live pass to the chart: the forming bar drawn (median / max of 10) | 803-878 / 1,017-1,029 ms | 16-21 / 26-27 ms |
+| a fired alert on the page (median of 5, timed inside the page) | 0-1 s (a poll every second) | 8 ms |
+| the hub woken after a pass: `wait_pass` / an older priceData (200 ms look) | - | 2.1 / 105-109 ms |
+| priceData's REAL LiveSync (its fake terminal): a pass to the stream, the pass itself included | - | 23 ms |
+| one hub pass (status, 1 chart, events, quotes) | - | 3.5-5 ms |
+| ChartLab's whole suite (464 tests) | | 10 min 35 s |
+
 ## [0.15.0] - 2026-12-09
 
 Round 6, Phase 1: a chart picture with each alert (`docs/ROUND6_PLAN.md` §3). Owner, 2026-12-09: "prepare to send chart picture if browser exists in server support. or else no no need send pic auto detect please", then "yes go with defaults" (Q1-Q5: older price alerts M15; candles + the alert's marks, not the owner's drawings; 120 bars; Telegram and e-mail, the webhook stays text; a digest carries up to 10).

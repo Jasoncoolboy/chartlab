@@ -410,6 +410,7 @@
       if (now) { clearTimeout(W.qt); W.qt = null; }
       if (W.qt) return;
       if (X.side() !== "watch") return;
+      if (!now && X.streamOk && X.streamOk()) { W.qt = setTimeout(function () { W.qt = null; W.quoteTick(); }, 5000); return; }
       var syms = W.symbols().filter(held);
       var p = syms.length ? X.api("/api/quotes?symbols=" + syms.join(",")).then(function (j) {
         Object.keys(j.quotes).forEach(function (s) { W.quotes[s] = j.quotes[s]; });
@@ -417,6 +418,14 @@
         W.paint();
       }).catch(function () { /* left as it was */ }) : Promise.resolve();
       p.then(function () { W.qt = X.live() ? setTimeout(function () { W.qt = null; W.quoteTick(); }, 5000) : null; });
+    };
+
+    /** The push stream (stream.js): the symbols whose quotes it sends (the list on screen, in live mode), and its
+     *  message (only the quotes that changed). */
+    W.streamQuotes = function () { return X.live() && X.side() === "watch" ? W.symbols().filter(held) : []; };
+    W.takeQuotes = function (j) {
+      Object.keys(j.quotes || {}).forEach(function (s) { W.quotes[s] = j.quotes[s]; });
+      if (X.side() === "watch") W.paint();
     };
 
     // ---------------------------------------------------------------- keys (when the list has the focus)

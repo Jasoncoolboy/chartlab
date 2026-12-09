@@ -47,6 +47,10 @@ recipe stored in the event as `pic`) through `browser.py` (headless Edge / Chrom
 = a path or `off`); Telegram / e-mail only, made in the sender (never in the check), a failed picture never stops the
 text. Proven by a cut-at-the-fire comparison with a planted leak (`tests/test_round6_pictures.py`). `tests/cdp.py`
 only re-exports `browser.py`.
+v0.16.0: the push stream. `stream.py` (one hub thread woken by priceData's `LiveSync.wait_pass`, else every 200 ms;
+Server-Sent Events `GET /api/stream`, one per live window, bounded queues) and `assets/workstation/stream.js` (a
+message over a gap is never applied: the chart asks `/api/live`; polling is the fallback). Proven equal to polling
+and the feed with a planted dropped bar (`tests/test_round6_stream.py`).
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

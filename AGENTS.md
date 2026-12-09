@@ -18,10 +18,13 @@ Rules:
 * Alert pictures (v0.15.0, `pictures.py`): the headless driver is `browser.py` (`tests/cdp.py` re-exports it); a
   picture never draws a bar after the fire (`tests/test_round6_pictures.py` cuts the data at the fire, with a
   planted leak). Picture tests send to a local fake endpoint only.
+* The push stream (v0.16.0, `stream.py`, `assets/workstation/stream.js`) and polling must show the same bars
+  (`tests/test_round6_stream.py`, with a planted dropped bar); polling stays as the fallback. It needs priceData's
+  `LiveSync.wait_pass` to wake at once (an older priceData: every 200 ms).
 
 Resume:
 ```bash
-python -m unittest discover -s tests          # 448 pass, about 9.5 minutes
+python -m unittest discover -s tests          # 464 pass, about 10.5 minutes
 python run.py serve --open                    # the workstation; --live with the FTMO terminal open
 ```
 The owner starts it from the desktop shortcut **ChartLab** (`scripts\ChartLab.ps1`). A test of the launcher uses
