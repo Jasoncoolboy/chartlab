@@ -44,6 +44,11 @@ API (every time is UTC epoch seconds)::
     POST /api/alerts/chats                           Telegram chats that messaged the bot (to find the chat id)
     POST /api/alerts/check                           check now (the engine also checks every interval_s)
     GET  /api/practice              PUT /api/practice/{name}   practice-trade journals from replay
+    GET  /api/stream?charts=SYM:TF:last,...[&seq&quotes=A,B&distance=1]
+                                                     live mode: Server-Sent Events, one connection per window: new
+                                                     bars + forming bar per chart, fired alerts, quotes, distances,
+                                                     the live status, the moment the live layer has them
+                                                     (``stream.py``; 409 without live mode)
     GET  /api/live?symbol&tf[&after]                 live mode: complete bars after `after`, the bar forming, the
                                                      tick and the live layer's status ({"live": false} otherwise)
     GET  /api/quotes[?symbols=A,B]                    the watchlist: the last price against the last complete D1 close
@@ -71,10 +76,13 @@ turns it off) and a banner with a button on the page; the live layer carries on 
 from __future__ import annotations
 
 import hashlib
+import collections
 import json
 import mimetypes
+import queue
 import re
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -84,8 +92,8 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import (__version__, adding, alerts, chart, feeds, pictures, pricedata, setups, setups_io, sources, terminal,
-               watchlists)
+from . import (__version__, adding, alerts, chart, feeds, pictures, pricedata, setups, setups_io, sources, stream,
+               terminal, watchlists)
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -275,10 +283,28 @@ class CatalogReader:
         return self._doc
 
 
+class RequestCount:
+    """Requests per path since the server started (``srv.requests``): the push stream's before / after measure."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.counts: collections.Counter = collections.Counter()
+
+    def add(self, path: str) -> None:
+        with self._lock:
+            self.counts[path] += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return dict(self.counts)
+
+
 def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
                  engine: alerts.AlertEngine, hooks=None, watch: "watchlists.WatchlistStore" = None,
-                 liveset: "watchlists.LiveSetKeeper" = None):
+                 liveset: "watchlists.LiveSetKeeper" = None, hub: "stream.LiveHub" = None,
+                 requests: RequestCount = None):
     catalog = CatalogReader(feed.root)
+    requests = requests or RequestCount()
     drawings_of = lambda sym: ws.drawings(sym)[0]                       # noqa: E731 - an alert on a drawing
     inbox = setups_io.Inbox(ws.path)                                    # the setups systems publish (Phase 7)
 
@@ -296,6 +322,9 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
         # closed (``_drain``). An idle connection is closed after ``timeout`` seconds, freeing its thread.
         protocol_version = "HTTP/1.1"
         timeout = 60
+        # TCP_NODELAY: a push-stream message is one small write; with Nagle on, a second message inside Windows'
+        # delayed-ACK window (up to 200 ms) waited for the first one's ACK (a pushed alert took ~250 ms, 2026-12-09)
+        disable_nagle_algorithm = True
 
         def log_message(self, fmt, *args):          # quiet: errors are logged in _fail
             pass
@@ -375,6 +404,40 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 raise HttpError(404, "not found")
             self._send(200, p.read_bytes(), STATIC_TYPES[p.suffix], cache=p.suffix not in (".html",))
 
+        def _stream(self, q):
+            """``GET /api/stream``: Server-Sent Events until the page goes away, the hub drops the stream (the page
+            stopped reading) or the server stops. No Content-Length: the connection closes with the stream."""
+            if feed.live is None or hub is None:
+                raise HttpError(409, "the stream needs live mode (python run.py serve --live)")
+            if not self._origin_ok():
+                raise HttpError(403, "cross-origin streams are refused")
+            sub = hub.open(stream.parse_charts(_str(q, "charts", "") or ""), _int(q, "seq"),
+                           [x for x in (_str(q, "quotes") or "").split(",") if x], _flag(q, "distance", False))
+            self.close_connection = True
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(b"retry: 1000\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        kind, data = sub.q.get(timeout=1.0 if sub.dead.is_set() else stream.PING_S)
+                    except queue.Empty:
+                        kind, data = (("close", {"why": sub.why}) if sub.dead.is_set()
+                                      else ("ping", {"t": round(time.time(), 3)}))
+                    self.wfile.write(stream.sse(kind, data))
+                    self.wfile.flush()
+                    if kind == "close":
+                        break
+            except (ConnectionError, TimeoutError, OSError):
+                pass                                    # the page went away (a reload, a closed tab)
+            finally:
+                hub.close(sub)
+
         # ------------------------------------------------------------ routes
         def do_GET(self):
             self._body_read, self._bin = False, False
@@ -384,7 +447,10 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     raise HttpError(403, "this server answers 127.0.0.1 / localhost only")
                 url = urlsplit(self.path)
                 path, q = url.path, parse_qs(url.query)
+                requests.add(path)
                 self._bin = _str(q, "fmt") == "bin"
+                if path == "/api/stream":
+                    return self._stream(q)
                 if path == "/favicon.ico":                # exported static pages ask for it
                     return self._send(204, b"", "image/x-icon", cache=True)
                 if path in ("/", "/index.html"):
@@ -400,6 +466,8 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     return self._json({"version": __version__, "feed": feed.name, "root": str(feed.root),
                                        "workspace": str(ws.path), "groups": feeds.GROUPS,
                                        "live": feed.live is not None,
+                                       "stream": {"available": feed.live is not None and hub is not None,
+                                                  **(hub.info() if hub is not None else {})},
                                        "liveset": liveset.status() if liveset is not None else None,
                                        "additions": hooks["additions"].available})
                 if path == "/api/pricedata/additions":
@@ -587,6 +655,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if not (self._host_ok() and self._origin_ok()):
                     raise HttpError(403, "cross-origin writes are refused")
                 path = urlsplit(self.path).path
+                requests.add(path)
                 body = self._body()
                 if path == "/api/setups/parse":
                     if not isinstance(body, dict):
@@ -673,6 +742,13 @@ class ChartLabServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
+    def server_close(self):
+        """The push stream's hub first: every open stream ends (its handler thread returns), then the socket."""
+        hub = getattr(self, "hub", None)
+        if hub is not None:
+            hub.stop()
+        super().server_close()
+
     def handle_error(self, request, client_address):
         import sys
         if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
@@ -709,12 +785,15 @@ def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=Non
         def wanted():                         # an alert on a whole watchlist keeps all its symbols live
             return watchlists.symbols_of(watch.get()[0]) + engine.watched_symbols()
         liveset = watchlists.LiveSetKeeper(live, wanted, held)
-    srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks, watch, liveset))
+    hub = stream.LiveHub(feed, store, engine, liveset)   # started by the first stream (live mode only)
+    requests = RequestCount()
+    srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks, watch, liveset,
+                                                           hub, requests))
     port_ref[0] = srv.server_address[1]
     engine.link_base = f"http://127.0.0.1:{port_ref[0]}/"     # each message links to the chart at its bar
     srv.daemon_threads = True
     srv.feed, srv.workspace, srv.alert_store, srv.alert_engine, srv.hooks = feed, ws, store, engine, hooks
-    srv.watchlists, srv.liveset = watch, liveset
+    srv.watchlists, srv.liveset, srv.hub, srv.requests = watch, liveset, hub, requests
     if alert_engine:
         engine.start()
     if liveset is not None and keep_live_set:

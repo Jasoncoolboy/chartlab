@@ -896,6 +896,7 @@ class AlertStore:
         self.lock = threading.RLock()
         self.alerts: list = self._read("alerts.json", [])
         self.seq = 0
+        self.listeners: list = []                  # called after each new event (the push stream sends it at once)
         self._cfg_key, self._cfg_saved = None, {}
         self._log_key, self._log_cache = None, []
         byseq: dict = {}
@@ -1312,6 +1313,11 @@ class AlertStore:
             ev["seq"] = self.seq
             self.events.append(ev)
             del self.events[:-MAX_EVENTS]
+        for fn in list(self.listeners):
+            try:
+                fn(ev)
+            except Exception:                      # noqa: BLE001 - a listener never stops an alert
+                pass
         return ev
 
     def _append(self, recs: list) -> None:

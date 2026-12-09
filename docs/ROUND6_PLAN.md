@@ -260,3 +260,23 @@ alert's text is never later than before. A message with its picture reaches Tele
 Seen on the pictures (looked at, 2026-12-09): an oscillator's own scale sits under the candles, and the price axis'
 labels run on beside it (lightweight-charts 4.2.0 draws an overlay scale that way; the static viewer has no panes).
 
+### Phase 2, push stream: v0.16.0 (2026-12-09)
+
+Done as planned (section 4): priceData PR #9 (`LiveSync.wait_pass`, merged first), then `stream.py`, `/api/stream`,
+`assets/workstation/stream.js`. What changed: CHANGELOG 0.16.0. Tests `tests/test_round6_stream.py` (16): stream =
+polling = feed at every step with a planted dropped bar caught (Python and page), reconnect / new server, stalled
+window, wake-up, HTTP, fallback and back, pushed alerts, priceData's real LiveSync.
+
+| measured on this PC, 2026-12-09 (`tests/test_round6_stream.py`, real EURUSD bars, headless Edge) | polling (v0.15.0) | push stream (v0.16.0) |
+|---|---|---|
+| requests per minute, one live window, nothing changing | 138-144 | 6 (the Setups inbox list, not part of the stream) |
+| a live pass to the chart: the forming bar drawn (median / max of 10) | 803-878 / 1,017-1,029 ms | 16-21 / 26-27 ms |
+| a fired alert on the page (median of 5, timed inside the page) | 0-1 s (a poll every second) | 8 ms |
+| the hub woken after a pass: `wait_pass` / an older priceData (200 ms look) | - | 2.1 / 105-109 ms |
+| priceData's REAL LiveSync (its fake terminal): a pass to the stream, the pass itself included | - | 23 ms |
+| one hub pass (status, 1 chart, events, quotes) | - | 3.5-5 ms |
+
+Found while measuring: a pushed alert first looked ~250 ms slow. Timed inside the page it is 4-11 ms; the rest was the
+test's own polling over the DevTools connection plus the page drawing the alert's card. The sockets got TCP_NODELAY
+anyway (two stream messages inside Windows' delayed-ACK window would wait up to 200 ms).
+

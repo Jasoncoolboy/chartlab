@@ -524,21 +524,31 @@
   };
   /** Live mode: this chart follows the newest bars (not in replay, not scrolled back past a newer page). */
   Cell.prototype.isLive = function () { return LIVE.on && !R && !this.moreNew; };
-  /** One live step: the bars completed since this chart's last complete bar and the bar still forming. */
+  /** The chart's last COMPLETE bar (the forming one left out), null when it has none. */
+  Cell.prototype.lastDone = function () {
+    var B = this.B, n = B.t.length, formingShown = this.liveForm != null && n && B.t[n - 1] === this.liveForm;
+    return formingShown ? (n > 1 ? B.t[n - 2] : null) : (n ? B.t[n - 1] : null);
+  };
+  /** One live step: the bars completed since this chart's last complete bar and the bar still forming (/api/live). */
   Cell.prototype.liveStep = function () {
-    var self = this, B = this.B, n = B.t.length, ver = this.ver;
-    var formingShown = this.liveForm != null && n && B.t[n - 1] === this.liveForm;
-    var lastDone = formingShown ? (n > 1 ? B.t[n - 2] : null) : (n ? B.t[n - 1] : null);
+    var self = this, ver = this.ver, lastDone = this.lastDone();
     return api("/api/live?symbol=" + encodeURIComponent(this.cfg.symbol) + "&tf=" + this.cfg.tf +
       (lastDone != null ? "&after=" + lastDone : "")).then(function (j) {
       LIVE.status = j.status;
-      if (!j.live || ver !== self.ver || !self.isLive() || self.busy > 0 || self.paging) return;
-      if (j.rev != null && self.liveRev != null && j.rev !== self.liveRev) {     // bars changed behind the end: reload
-        self.liveRev = j.rev; self.load(null, self.visibleUtc()); return;
-      }
-      if (j.rev != null) self.liveRev = j.rev;
-      self.liveApply(j);
+      if (self.liveTake(j, ver)) self.liveDirty = false;
     });
+  };
+  /** Take a live answer (/api/live, or a push stream message): false when the chart cannot take it now (another
+   *  load, a page of bars coming in, not following the newest bars). A changed `rev` (bars changed behind the end)
+   *  reloads the chart. */
+  Cell.prototype.liveTake = function (j, ver) {
+    if (!j.live || ver !== this.ver || !this.isLive() || this.busy > 0 || this.paging) return false;
+    if (j.rev != null && this.liveRev != null && j.rev !== this.liveRev) {
+      this.liveRev = j.rev; this.load(null, this.visibleUtc()); return true;
+    }
+    if (j.rev != null) this.liveRev = j.rev;
+    this.liveApply(j);
+    return true;
   };
   /** Put a /api/live answer on the chart: complete bars appended, the forming bar replaced in place. */
   Cell.prototype.liveApply = function (j) {
@@ -2380,12 +2390,17 @@
 
   // ------------------------------------------------------------------ live (python run.py serve --live)
   var LIVE = { on: false, status: null, busy: false, last: 0 };
-  /** Every second: each chart that follows the newest bars takes its new bars and the forming one (/api/live). */
+  var ST = null;                                   // the push stream (stream.js), live mode only
+  function streamOk() { return !!(ST && ST.ok()); }
+  /** Every second: each chart that follows the newest bars takes its new bars and the forming one (/api/live). While
+   *  the push stream is healthy (stream.js) it delivers them instead, and only a chart it could not serve (marked
+   *  `liveDirty`: busy, hidden, or a message over a gap) asks here. */
   function liveTick() {
     if (!LIVE.on) return;
-    var jobs = document.hidden ? [] : cells.filter(function (c) { return c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging; });
+    var pushed = streamOk();
+    var jobs = document.hidden ? [] : cells.filter(function (c) { return c.isLive() && c.B.t.length && c.busy <= 0 && !c.paging && (!pushed || c.liveDirty); });
     var p = jobs.length ? Promise.all(jobs.map(function (c) { return c.liveStep(); })) :
-      (Date.now() - LIVE.last > 5000 && activeCell() ? api("/api/live?symbol=" + activeCell().cfg.symbol + "&tf=M1").then(function (j) { LIVE.status = j.status; }) : Promise.resolve());
+      (!pushed && Date.now() - LIVE.last > 5000 && activeCell() ? api("/api/live?symbol=" + activeCell().cfg.symbol + "&tf=M1").then(function (j) { LIVE.status = j.status; }) : Promise.resolve());
     if (jobs.length || Date.now() - LIVE.last > 5000) LIVE.last = Date.now();
     if ((LIVE.status || {}).terminal_open === false && WL && Date.now() - (LIVE.addsAt || 0) > 5000) {
       LIVE.addsAt = Date.now(); WL.pollAdds();       // is priceData busy? (the banner's text and its button)
@@ -2445,7 +2460,7 @@
       relayout: function () { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); },
       api: api, put: put, post: post, saveState: saveState, saveWhy: saveWhy, broadcast: broadcast, modal: modal, closeModal: closeModal,
       reloadSymbols: reloadSymbols, termBanner: function () { paintTermBanner(); },
-      live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; },
+      live: function () { return LIVE.on; }, side: function () { return S.sideOpen ? S.side : null; }, streamOk: streamOk,
       del: del, lastPrice: lastPrice, kindLabel: function (k) { return KIND_LABEL[k] || k; }, off: function () { return OFF; },
       utcDrawing: function (d) { return shiftDrawing(d, -OFF); }, addHLine: addHLine, showAt: showAt,
       showSetup: showSetup, fmtNet: fmtNet, pasteSetups: function () { pasteSetups(); },
@@ -2502,11 +2517,28 @@
       if (QS.get("symbol") && QS.get("t") && isFinite(+QS.get("t")) && cells[0]) cells[0].load(+QS.get("t"));   // an alert message's link
       WL.load().then(function () { paintWatch(); }).catch(function (e) { toast("watchlist: " + e.message, true); });
       AL.start(); SU.start();
-      LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); }
+      LIVE.on = !!INFO.live; if (LIVE.on) { liveTick(); quoteTick(); startStream(); }
       if (QS.get("setups")) { S.side = "setups"; S.sideOpen = true; paintSide(); openSetupFile(QS.get("setups"), QS.get("setup")); }
     }).catch(function (e) {
       document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>ChartLab server not reachable: " + esc(e.message) + ". Start it with <code>python run.py serve</code>.</p>";
     });
+  }
+
+  /** The push stream (round 6 Phase 2): off with `?stream=0` (polling only, as before v0.16.0). */
+  function startStream() {
+    if (!window.ChartLabStream || QS.get("stream") === "0" || !(INFO.stream && INFO.stream.available)) return;
+    ST = window.ChartLabStream.install({
+      cells: function () { return cells; }, live: function () { return LIVE.on; },
+      quoteSymbols: function () { return WL && WL.streamQuotes ? WL.streamQuotes() : []; },
+      alertSeq: function () { return AL && AL.seq ? AL.seq() : null; },
+      wantDistance: function () { return !!(AL && AL.wantDistance && AL.wantDistance()); }
+    });
+    ST.on("status", function (st) { LIVE.status = st; LIVE.last = Date.now(); paintLive(); });
+    ST.on("hello", function (j) { if (AL && AL.hello) AL.hello(j); });
+    ST.on("events", function (j) { if (AL && AL.takeEvents) AL.takeEvents(j); });
+    ST.on("distance", function (j) { if (AL && AL.takeDistance) AL.takeDistance(j); });
+    ST.on("quotes", function (j) { if (WL && WL.takeQuotes) WL.takeQuotes(j); });
+    ST.check();
   }
 
   /** Test / script handle: what is on screen, in UTC. */
@@ -2530,7 +2562,7 @@
         alerts: AL ? AL.debug().alerts : [], alertSeq: AL ? AL.debug().alertSeq : null, alertEvents: AL ? AL.debug().alertEvents : 0,
         alertUi: AL ? AL.debug() : null,
         live: { on: LIVE.on, status: LIVE.status, forming: cells.map(function (c) { return c.liveForm || null; }), rev: cells.map(function (c) { return c.liveRev; }),
-          banner: LIVE.banner || "" },
+          banner: LIVE.banner || "", dirty: cells.map(function (c) { return !!c.liveDirty; }), stream: ST ? ST.debug() : null },
         save: { pending: Object.keys(SAVE.pending), failed: Object.assign({}, SAVE.failed), inflight: SAVE.inflight, unsaved: unsavedCount(),
           badge: $("stSave").textContent },
         fav: FAV.slice(), favBar: !$("favBar").classList.contains("hide"), favButtons: Array.prototype.map.call($("favBar").querySelectorAll("button[data-k]"), function (b) { return b.dataset.k; }),
@@ -2543,6 +2575,7 @@
     placeOrder: function (o) { return placeOrder(o.side, o.type || "market", o.price, o); },
     desk: function () { return DESK; },
     watch: function () { return WL; },
+    stream: function () { return ST; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },

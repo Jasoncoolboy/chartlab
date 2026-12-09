@@ -46,7 +46,26 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
         bench run, timings in ROUND6_PLAN §8 (first picture 1.3 s, next 0.37 s; message + picture 1.6 s);
         pictures looked at (level M15, RSI H1); the Channels panel checked by its page test.
   - [x] commit, PR, merge, tag v0.15.0, push.
-- [ ] Phase 2 push stream (v0.16.0) - after Phase 1. Phase 3 page tabs (v0.17.0) - after Phase 2.
+  - Released: PR #17 merged, tag v0.15.0 pushed (2026-12-09).
+- [x] **Phase 2, push stream (v0.16.0), branch `round6-phase2`: DONE.** Steps (ROUND6_PLAN §4):
+  - [x] priceData `LiveSync.wait_pass(after, timeout)` + `passes`: priceData PR #9 MERGED (157 pass; planted early
+        wake-up caught).
+  - [x] `stream.py` LiveHub (one thread woken by wait_pass or every 200 ms; per-stream bounded queue; bars = the
+        /api/live answer + `after`; events, quotes, distance, status, ping 15 s); AlertStore listeners (alerts at once);
+  - [x] server `GET /api/stream` (SSE, Connection: close; 409 without live; hub stopped in server_close); request
+        counter (`srv.requests`); TCP_NODELAY;
+  - [x] page `assets/workstation/stream.js` + app.js (`lastDone`, `liveTake`, `liveDirty`: a message over a gap is
+        never applied, the chart asks /api/live itself), alerts.js / watch.js take pushed events / distance /
+        quotes, polls skipped while the stream is healthy; fallback after 20 s silence or 3 errors, retry 30 s;
+  - [x] tests `tests/test_round6_stream.py` (16, all pass): before / after = 138 -> 6 requests a minute idle; a pass
+        to the chart 803 -> 16 ms median; an alert on the page 8 ms; planted dropped bar caught (Python + page).
+  - [x] full suite 464 pass (10 min 35 s); docs (README, CHANGELOG 0.16.0, ROUND6_PLAN §8, CLAUDE.md, AGENTS.md);
+        `__version__` 0.16.0; PR, merge, tag v0.16.0, push.
+  - Drafts written before the build: scratchpad `stream_draft.py`, `stream_draft.js`, `test_stream_draft.py`.
+  - [ ] **Watch the first REAL live run on the stream** (the FTMO terminal was closed at release, so it was proven on
+        priceData's fake terminal and real LiveSync only): in the owner's window `WS.debug().live.stream` should show
+        `ok: true`, `lagMedianMs` in tens of ms, no `fallbacks`; `/api/info` -> `stream.wakeups.pass` growing.
+- [ ] Phase 3 page tabs (v0.17.0) - after Phase 2.
 - [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
       refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
       (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
@@ -362,7 +381,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 448 tests (v0.15.0, 2026-12-09): 9 min 31 s (Edge for the page tests)
+python -m unittest discover -s tests                       # 464 tests (v0.16.0, 2026-12-09): 10 min 35 s (Edge for the page tests)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```
