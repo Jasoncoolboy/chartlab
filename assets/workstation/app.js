@@ -390,7 +390,7 @@
     if (this.dm) { saved = this.exportDrawings(); this.dm.destroy(); this.dm = null; }
     if (this.ov) { this.ov.destroy(); this.ov = null; }
     if (this.markers) { try { this.markers.detach(); } catch (e) { /* gone */ } this.markers = null; }
-    if (this.series) { this.clearLines(); this.chart.removeSeries(this.series); }
+    if (this.series) { this.clearLines(); this.dropInds(); this.chart.removeSeries(this.series); }
     if (st === "line") this.series = this.chart.addSeries(L.LineSeries, Object.assign(o, { color: theme().line, lineWidth: 2 }));
     else if (st === "area") this.series = this.chart.addSeries(L.AreaSeries, Object.assign(o, { lineColor: "#2962ff", topColor: "rgba(41,98,255,.35)", bottomColor: "rgba(41,98,255,0)", lineWidth: 2 }));
     else if (st === "bars") this.series = this.chart.addSeries(L.BarSeries, Object.assign(o, { upColor: k.up, downColor: k.down, thinBars: false }));
@@ -485,6 +485,7 @@
   };
   Cell.prototype.setData = function (keepView) {
     var lr = keepView ? this.chart.timeScale().getVisibleLogicalRange() : null;
+    this.dropInds();                                        // before the bars change: see dropInds
     this.series.setData(this.refreshBars());
     this.rebuildInds();
     this.computeOverlay();
@@ -602,6 +603,7 @@
         keys.forEach(function (key) { B[key] = dir < 0 ? B[key].slice(0, B.t.length - extra) : B[key].slice(extra); });
         if (dir < 0) self.moreNew = true; else { self.moreOld = true; shift -= extra; }
       }
+      self.dropInds();                                      // before the bars change: see dropInds
       self.series.setData(self.refreshBars());
       self.rebuildInds();
       self.computeOverlay();
@@ -631,10 +633,21 @@
   };
 
   // -------------------------------------------------------------- indicators
-  Cell.prototype.rebuildInds = function () {
-    var self = this, ch = this.chart;
+  /** Remove the indicator series. Called BEFORE the price series' bars are replaced or the series is removed
+   *  (v0.14.1): lightweight-charts 5.3.0 re-indexes a line series when the time scale shifts (older bars prepended,
+   *  another timeframe) but keeps its cached CONFLATED rows at the old indices; the hover hit test that runs inside
+   *  setData when the crosshair is on the chart (and on every later mouse move) then read them and threw
+   *  "Value is null" from the series bar colourer. The throw aborted the load before the indicators were rebuilt,
+   *  so the stale line stayed and each mouse move threw again (677 throws in 200 fast timeframe switches; the flaky
+   *  test_typed_timeframe_on_a_chart). With no indicator line alive while the bars change, nothing is stale. */
+  Cell.prototype.dropInds = function () {
+    var ch = this.chart;
     this.indSeries.forEach(function (o) { o.series.forEach(function (s) { try { ch.removeSeries(s); } catch (e) { /* gone */ } }); });
     this.indSeries = [];
+  };
+  Cell.prototype.rebuildInds = function () {
+    var self = this, ch = this.chart;
+    this.dropInds();
     var B = this.B, pane = 1, sid = scaleId();
     if (!B.t.length || !S.show.indicators) { this.legendBar(null); return; }
     this.cfg.inds.forEach(function (ind, k) {

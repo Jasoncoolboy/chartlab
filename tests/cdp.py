@@ -122,7 +122,10 @@ class Browser:
         if m == "Runtime.exceptionThrown":
             d = p.get("exceptionDetails", {})
             ex = d.get("exception", {})
-            self.errors.append(f"exception: {ex.get('description') or d.get('text')}")
+            frames = (d.get("stackTrace") or {}).get("callFrames") or []      # where it was thrown (minified names)
+            at = " < ".join(f"{f.get('functionName') or '?'}({Path(f.get('url', '')).name}:{f.get('lineNumber')}:"
+                            f"{f.get('columnNumber')})" for f in frames[:14])
+            self.errors.append(f"exception: {ex.get('description') or d.get('text')}" + (f" @ {at}" if at else ""))
         elif m == "Runtime.consoleAPICalled":
             text = " ".join(str(a.get("value", a.get("description", ""))) for a in p.get("args", []))
             self.console.append(f"{p.get('type')}: {text}")

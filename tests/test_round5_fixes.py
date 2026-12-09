@@ -234,6 +234,97 @@ class Round5FixesPageTest(unittest.TestCase):
         self.b.eval("WS.settings({drawOrder: 'back', indOrder: 'front'})")
         self.assertEqual(self.b.errors, [])
 
+    # ------------------------------------------------------------------ v0.14.1 "Value is null"
+    STALE_PROBE = """(function(){
+      var api = WS.cells()[0].series, inner = null;
+      Object.keys(api).forEach(function (k) { var v = api[k]; if (v && typeof v === 'object' && typeof v.$a === 'function') inner = v; });
+      if (!inner) return 'no internal series';
+      var P = Object.getPrototypeOf(inner);
+      if (!P.__stale) {
+        var orig = P.$a; P.__stale = []; window.__stale = P.__stale;
+        P.$a = function () {                      // every conflated row's index must exist in the series' own rows
+          var r = orig.apply(this, arguments), full = this.Un();
+          if (r !== full && P.__stale.length < 5) {
+            var rows = r.Bh();
+            for (var i = 0; i < rows.length; i++) if (full.Mh(rows[i].$n) === null) { P.__stale.push(this.Sh() + ' row ' + rows[i].$n); break; }
+          }
+          return r;
+        };
+      }
+      return 'ok';
+    })()"""
+
+    def test_timeframe_switches_under_a_moving_crosshair_never_throw(self):
+        """v0.14.1: lightweight-charts 5.3.0 kept an indicator line's cached CONFLATED rows at their old indices when
+        the price series' bars changed (another timeframe, older bars prepended) and threw "Value is null" from the
+        hover hit test (the flaky test_round5_desk test). The page now removes the indicator series before the bars
+        change. The probe wraps the library's conflated-rows getter (5.3.0's minified names: a library update that
+        renames them makes this test fail loudly, by design) and records any row whose index the series lacks.
+        Control: the v0.14.0 page threw 249 times in 80 switches here, with stale rows recorded."""
+        import random
+        rnd = random.Random(7)
+        self.open_page("r5null")
+        self.assertIn("EMA", self.b.eval("WS.cells()[0].cfg.inds.map(function (i) { return i.id; }).join()"))
+        self.assertEqual(self.b.eval(self.STALE_PROBE), "ok")
+        r = self.b.eval("(function(){var r=WS.cells()[0].root.getBoundingClientRect(); return {x:r.left, y:r.top, w:r.width, h:r.height};})()")
+        for k in range(80):
+            if k % 10 == 9:
+                self.b.eval("WS.cells()[0].page(-1)")             # older bars prepended: the time scale shifts
+            else:
+                self.b.eval(f"WS.desk().pickTF('{rnd.choice(['H1', 'M90', 'M5', 'H4', 'M15', 'D1'])}')")
+            for _ in range(rnd.randint(1, 5)):
+                self.b.mouse("mouseMoved", r["x"] + rnd.random() * r["w"] * 0.9, r["y"] + 20 + rnd.random() * (r["h"] - 60))
+                self.b.pump(rnd.choice([0, 0.005, 0.02]))
+        self.idle()
+        self.b.pump(0.5)
+        self.assertEqual(self.b.eval("window.__stale"), [])
+        self.assertEqual(self.b.errors, [])
+        self.assertGreater(self.b.eval("WS.cells()[0].indSeries.length"), 0, "the indicators were rebuilt")
+
+
+@unittest.skipUnless(pd is not None, "needs pandas (server imports it)")
+class ListenBacklogTest(unittest.TestCase):
+    """v0.14.1 (2026-12-09): the page never started in 2 of 30 fresh loads; its scripts failed with
+    ERR_CONNECTION_REFUSED. The stdlib server listens with a backlog of 5 and Windows refuses a connection when the
+    backlog is full, while the page opens about ten at once. Here nothing accepts at all, so a burst of 40
+    connections must all wait in the backlog. The control (backlog 5, the old value) shows the check has power on
+    this OS: it is refused there."""
+
+    BURST = 40
+
+    def _refused(self, cls, first_only=False) -> int:
+        import socket
+        from http.server import BaseHTTPRequestHandler
+        srv = cls(("127.0.0.1", 0), BaseHTTPRequestHandler)   # bound and listening, never accepting
+        socks, refused = [], 0
+        try:
+            for _ in range(self.BURST):
+                c = socket.socket()
+                c.settimeout(5)
+                try:
+                    c.connect(srv.server_address)
+                    socks.append(c)
+                except OSError:                         # Windows retries a refused SYN for ~2 s
+                    refused += 1
+                    c.close()
+                    if first_only:
+                        break
+        finally:
+            for c in socks:
+                c.close()
+            srv.server_close()
+        return refused
+
+    def test_a_burst_of_connections_waits_instead_of_being_refused(self):
+        self.assertGreaterEqual(server.ChartLabServer.request_queue_size, self.BURST)
+        self.assertEqual(self._refused(server.ChartLabServer), 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "Linux keeps retrying a SYN instead of refusing it")
+    def test_control_the_old_backlog_is_refused_on_windows(self):
+        class Old(server.ChartLabServer):
+            request_queue_size = 5
+        self.assertGreater(self._refused(Old, first_only=True), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
