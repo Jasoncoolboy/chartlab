@@ -3,7 +3,7 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 6 PLAN (2026-12-09, evening): alert pictures, push stream, page tabs - WAITING FOR THE GO
+## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - APPROVED, IN PROGRESS
 
 **Owner (2026-12-09 ~18:30), in short** (the full words are in `docs/ROUND6_PLAN.md` §1):
 - the desktop shortcut runs live, so the owner will use it;
@@ -31,7 +31,22 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 - [ ] **Asked:** priceData's untracked `PROJECT_SUMMARY.md` and `SKILL.md` (2026-10-27, out of date) were left as
       they are: priceData's `AGENTS.md` says never edit them. Should they be updated and tracked, as ChartLab's summary
       was?
-- [ ] **Waiting:** the owner's go on ROUND6_PLAN (or answers to Q1-Q9). Then Phase 1 on branch `round6-phase1`.
+- [x] **Owner 2026-12-09: "yes go with defaults, update and track the pricedata files"**: every default Q1-Q9.
+      priceData PROJECT_SUMMARY.md + SKILL.md rewritten and tracked (priceData PR #8, merged).
+- [x] **Phase 1, alert pictures (v0.15.0), branch `round6-phase1`: DONE.** Steps (ROUND6_PLAN §3):
+  - [x] `browser.py` (the headless driver moved out of `tests/cdp.py`, which re-exports it) + detection;
+  - [x] `pictures.py`: the recipe stored in each fired event (`pic`), the bars cut at the fire, the spec, the
+        renderer (one browser session per pass, 20 s limit, `workspace/alerts/pictures/<seq>.png`, 30 days);
+  - [x] the static viewer: `?shot=1` picture mode; indicator `scale` (own scale for RSI-type lines);
+  - [x] alerts.py: `chart_tf` on new alerts, Telegram sendPhoto / album, e-mail attachment, config `pictures`;
+  - [x] server `/api/alerts/test` with a picture; the Channels panel (status, switches, test picture);
+  - [x] tests `tests/test_round6_pictures.py` (25 pass, 26 s; planted leak caught 238 / 243); docs (README,
+        CHANGELOG 0.15.0, CHART_SPEC), `__version__` 0.15.0; bench `tests/bench_round6.py pictures` written.
+  - [x] full suite 448 pass (8 min 36 s; the one failure of the first run was a test fault, fixed: CHANGELOG);
+        bench run, timings in ROUND6_PLAN §8 (first picture 1.3 s, next 0.37 s; message + picture 1.6 s);
+        pictures looked at (level M15, RSI H1); the Channels panel checked by its page test.
+  - [x] commit, PR, merge, tag v0.15.0, push.
+- [ ] Phase 2 push stream (v0.16.0) - after Phase 1. Phase 3 page tabs (v0.17.0) - after Phase 2.
 - [ ] **Waiting:** the next real hand-over. The owner starts ChartLab from the shortcut (live). After the next priceData
       refresh, check `python scripts/live_sync.py --status` in priceData: the `handover` events should be `ok: true`
       (the last ones, 2026-12-09 17:16, were `ok: false` from the window defect fixed in priceData PR #6).
@@ -347,7 +362,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 423 tests (counted 2026-12-09); 400 took 7 min 20 s (Edge for the page tests)
+python -m unittest discover -s tests                       # 448 tests (v0.15.0, 2026-12-09): 9 min 31 s (Edge for the page tests)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```

@@ -160,6 +160,8 @@ Indicators are **provider-supplied** and only toggled by the user, never added.
 | `values` | (float\|null)[] | no       | Explicit series aligned to the timeframe's `time`. **Preferred.** |
 | `type`   | string          | no       | Fallback if `values` is absent: `"sma"` (default), `"ema"`, `"bb"`, `"rsi"`, or `"macd"`. |
 | `period` | int             | no       | Period used by the fallback `type`, default `20` (`14` for `rsi`; ignored by `macd`, which uses 12/26/9). |
+| `scale`  | string          | no       | With `values` (v0.15.0): draw the line on its own scale named so, in the bottom quarter, instead of over the candles; lines with the same `scale` share it (an RSI and its 70). The candles then keep the top 70 %. |
+| `precision` | int 0–8      | no       | With `scale`: the decimals on that scale (default: the spec's `precision`). |
 
 When `values` is supplied the viewer plots it as-is; when absent it computes the
 indicator from the timeframe's `close` using `type`/`period`. `rsi` and `macd`
@@ -254,6 +256,12 @@ render(s, "out.html", title="XAUUSD D1", inline_lib=False)
   would overflow `int32` at that scale raises `ValueError` instead of being rounded.
   Pages written before 0.3.0 have no `s` and decode at `1e4`. The JSON is no longer
   human readable but renders identically; the payload stays `<`-escaped.
+
+## Picture mode (`?shot=1`, v0.15.0)
+
+`page.html?shot=1` shows only the chart and one caption line (the spec's `title`): no toolbars, footer, notes or
+stats. When the opening view has settled the page sets `window.__chartlabSettled = true`. The alert pictures
+(`pictures.py`) load a page this way in a headless browser and take a screenshot.
 
 ## Loading the spec at runtime
 

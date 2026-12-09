@@ -594,6 +594,7 @@
           body.cond = val("aCond"); body.repeat = val("aRep"); body.cooldown_min = +val("aCool") || 60;
           var fam = family(geomKind(), body.cond);
           if (fam === "bar") body.tf = val("aTf"); else body.trigger = val("aTrig");
+          if (!ed) body.chart_tf = c.cfg.tf;            // the picture's timeframe for a price alert (round 6)
           body.hours = $("aHOn").checked ? { from: val("aHFrom"), to: val("aHTo"), tz: val("aHZone"), days: readDays("data-hday") } : null;
         }
         var ex = val("aExp").trim();
@@ -795,6 +796,7 @@
     function channels() {
       return Promise.all([X.api("/api/alerts/config"), whenMeta()]).then(function (r) {
         var cfg = A.cfg = r[0], t = cfg.telegram, m = cfg.email, w = cfg.webhook, q = cfg.quiet || {}, hb = cfg.heartbeat || {}, n = S().notify || {};
+        var pc = cfg.pictures || {}, ps = cfg.picture_status || {};
         var ext = function (id, cur) { return ["telegram", "email", "webhook"].map(function (ch) { return "<label class='ck'><input type='checkbox' data-" + id + "='" + ch + "'" + ((cur || []).indexOf(ch) >= 0 ? " checked" : "") + "> " + ch + "</label>"; }).join(""); };
         var readExt = function (id) { return Array.prototype.filter.call(document.querySelectorAll("#mBody [data-" + id + "]"), function (x) { return x.checked; }).map(function (x) { return x.getAttribute("data-" + id); }); };
         modal("Alert channels", "<div class='form'>" +
@@ -818,6 +820,12 @@
           "<b class='sh'>Webhook</b><span><label class='ck'><input type='checkbox' id='wOn'" + (w.enabled ? " checked" : "") + "> on</label></span>" +
           "<span>URL / format</span><span><input id='wUrl' value='" + esc(w.url || "") + "' placeholder='https://…' style='width:260px'> <select id='wFmt'>" +
             A.meta.webhook_formats.map(function (x) { return opt(x, x === "message" ? "message (the alert's message is the body)" : x, w.format); }).join("") + "</select> <button class='tb' id='wTest'>Send test</button></span>" +
+          "<b class='sh'>Chart pictures</b><span><label class='ck'><input type='checkbox' id='pTg'" + (pc.telegram !== false ? " checked" : "") + "> Telegram</label>" +
+            "<label class='ck'><input type='checkbox' id='pEm'" + (pc.email !== false ? " checked" : "") + "> e-mail</label>" +
+            " <button class='tb' id='tTestP'>Telegram test + picture</button> <button class='tb' id='eTestP'>E-mail test + picture</button>" +
+            "<br><span class='small' id='pSt' style='color:" + (ps.ok ? "var(--up)" : "var(--muted)") + "'>" + (ps.ok ?
+              "on: " + esc(ps.name) + " draws the chart at the moment each alert fired (120 bars, the alert's level or zone marked)." :
+              "off: " + esc(ps.why || "no browser found") + ". Messages go as text.") + "</span></span>" +
           "<b class='sh'>Quiet hours</b><span><label class='ck'><input type='checkbox' id='qOn'" + (q.enabled ? " checked" : "") + "> on</label>" + ext("q", q.channels) +
             " from <input id='qFrom' value='" + esc(q.from || "23:00") + "' style='width:56px'> to <input id='qTo' value='" + esc(q.to || "07:00") + "' style='width:56px'> <select id='qTz'>" + zoneOpts(q.tz || "MYT") + "</select>" +
             "<br><span class='muted small'>The page still shows and logs them.</span></span>" +
@@ -840,6 +848,7 @@
             email: { enabled: $("eOn").checked, host: val("eHost"), port: +val("ePort") || 587, security: val("eSec"), user: val("eUser"),
               password: val("ePw"), from: val("eFrom"), to: val("eTo") },
             webhook: { enabled: $("wOn").checked, url: val("wUrl"), format: val("wFmt") },
+            pictures: { telegram: $("pTg").checked, email: $("pEm").checked },
             quiet: { enabled: $("qOn").checked, from: val("qFrom"), to: val("qTo"), tz: val("qTz"), channels: readExt("q") },
             heartbeat: { enabled: $("hOn").checked, at: val("hAt"), tz: val("hTz"), channels: readExt("h") },
             presets: presets };
@@ -852,10 +861,11 @@
         }
         $("cPlay").onclick = function () { play(val("cSndName")); };
         $("cSave").onclick = function () { save().then(function () { msg("saved"); }).catch(function (e) { msg(e.message, true); }); };
-        [["tTest", "telegram"], ["eTest", "email"], ["wTest", "webhook"]].forEach(function (x) {
+        [["tTest", "telegram"], ["eTest", "email"], ["wTest", "webhook"], ["tTestP", "telegram", 1], ["eTestP", "email", 1]].forEach(function (x) {
           $(x[0]).onclick = function () {
-            msg("sending…");
-            save().then(function () { return X.post("/api/alerts/test", { channel: x[1] }); }).then(function () { msg(x[1] + ": test sent"); }).catch(function (e) { msg(e.message, true); });
+            msg(x[2] ? "drawing the picture and sending…" : "sending…");
+            save().then(function () { return X.post("/api/alerts/test", { channel: x[1], picture: !!x[2] }); })
+              .then(function (j) { msg(x[1] + ": " + (j.result || "test sent")); }).catch(function (e) { msg(e.message, true); });
           };
         });
         $("tFind").onclick = function () {

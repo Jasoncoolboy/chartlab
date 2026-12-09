@@ -82,6 +82,10 @@ footer.st b{color:var(--text);font-weight:500}
 #notesPanel .n{display:flex;gap:7px;padding:2px 0}
 #notesPanel .n i{font-style:normal;flex:0 0 auto}
 #notesPanel .n.warn i{color:#f5a623}#notesPanel .n.info i{color:var(--up)}
+/* picture mode (?shot=1, round 6): the chart and one caption line, no controls - the alert pictures */
+#shotCap{display:none}
+body.shot header.tb,body.shot footer.st,body.shot #notesPanel,body.shot #stats,body.shot #drawer{display:none!important}
+body.shot #shotCap{display:block;flex:0 0 auto;padding:7px 12px;background:var(--panel);border-bottom:1px solid var(--border);font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media print{body{overflow:visible}header.tb,footer.st,#drawer{display:none!important}#app{height:auto}#chartWrap{height:80vh}}
 </style>
 </head>
@@ -125,6 +129,7 @@ footer.st b{color:var(--text);font-weight:500}
     <span class="lblpos" id="hint">Hand: drag=pan · scroll=zoom · dbl-click=fit</span>
   </div>
 </header>
+<div id="shotCap"></div>
 <div id="chartWrap">
   <div id="chart"></div>
   <canvas id="overlay"></canvas>
@@ -286,6 +291,8 @@ function hexA(h,a){
   return c?"rgba("+c[0]+","+c[1]+","+c[2]+","+a+")":raw;
 }
 function init(){
+  var shot=false;try{shot=new URLSearchParams(location.search).get("shot")==="1"}catch(e){}
+  if(shot){document.body.classList.add("shot");$("shotCap").textContent=PAY.title||SYM}   // before the chart takes its size
   chart=LightweightCharts.createChart($("chart"),{
     autoSize:false,
     // attributionLogo: false - no TradingView logo on the chart (owner 2026-12-07); the licence's credit is in the footer
@@ -337,7 +344,7 @@ function init(){
     var w=Math.round($("chart").getBoundingClientRect().width);
     if(w!==fitW){fitW=w;fitStable=0}else fitStable++;
     openView();
-    if(fitStable<3)fitTimer=setTimeout(initialFit,60);
+    if(fitStable<3)fitTimer=setTimeout(initialFit,60);else window.__chartlabSettled=true;   // the picture waits for it
   }
   ["pointerdown","wheel","touchstart","keydown"].forEach(function(ev){
     $("chart").addEventListener(ev,function(){fitUntil=0;clearTimeout(fitTimer)},{passive:true});
@@ -471,7 +478,11 @@ function rebuildInds(){
     var type=String(def.type||"").toLowerCase();
     var list=[];
     if(def.values){
-      var s=mkLine(col,def.width||1);s.setData(toPts(T,def.values));list=[s];
+      // `scale` (round 6): lines that share a named scale sit together at the bottom (RSI and its 70), not on the price
+      var sc=def.scale?"x_"+String(def.scale):"";
+      var s=mkLine(col,def.width||1,sc||undefined,sc?priceFmt(def.precision!=null?+def.precision:undefined):undefined);
+      s.setData(toPts(T,def.values));list=[s];
+      if(sc)s.priceScale().applyOptions({scaleMargins:{top:0.74,bottom:0.03}});
     }else{
       var calc=indCalc(curTF,i,def,c);
       if(calc.bb){
@@ -493,6 +504,9 @@ function rebuildInds(){
     if(def.on===false)setVis(list,false);
     indSeries.push({def:def,list:list});
   });
+  // a line on its own named scale sits in the bottom quarter: the candles keep the top 70 % (round 6)
+  var own=defs.some(function(d){return d.values&&d.scale});
+  chart.priceScale("right").applyOptions({scaleMargins:{top:0.06,bottom:own?0.3:0.06}});
   renderChips(defs);
 }
 function renderChips(defs){

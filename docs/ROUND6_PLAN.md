@@ -238,4 +238,25 @@ server is not started with `--live` (one live writer per priceData root).
 
 ## 8. Progress and timings
 
-(filled in phase by phase)
+### Phase 1, alert pictures: v0.15.0 (2026-12-09)
+
+Done as planned (section 3), with Q1-Q5's defaults. What changed: CHANGELOG 0.15.0. Tests
+`tests/test_round6_pictures.py` (25): the cut-at-the-fire comparison (300 synthetic fires, 52 real ones) and its
+planted leak (caught in 238 of 243 synthetic fires and on real data), the senders, the engine, the page.
+A picture costs about 1.3 s for the first of a pass and 0.4 s for each next one; it is made in the sender, so an
+alert's text is never later than before. A message with its picture reaches Telegram about 1.6 s after the fire.
+
+| measured on this PC, 2026-12-09 (`python tests/bench_round6.py pictures`, real EURUSD bars, Microsoft Edge) | time |
+|---|---|
+| the picture's spec (bars cut at the fire + the marks): a level on M15 / RSI 14 vs 70 on H1, median of 20 | 2 / 3 ms |
+| the first picture of a sender pass (the headless browser starts) | 1,311 ms |
+| each next picture in the same pass (a digest's album) | 368 ms |
+| PNG size (1000 x 560) | 25 kB |
+| the sender, one Telegram message, text only (local fake endpoint) | 3 ms |
+| the sender, one Telegram message + its picture (made and sent) | 1,563 ms |
+| the check pass (what fires the alert): never waits for a picture (control: a planted 2 s picture slows the sender only) | unchanged |
+| ChartLab's whole suite (448 tests, the page tests in headless Edge included) | 9 min 31 s |
+
+Seen on the pictures (looked at, 2026-12-09): an oscillator's own scale sits under the candles, and the price axis'
+labels run on beside it (lightweight-charts 4.2.0 draws an overlay scale that way; the static viewer has no panes).
+

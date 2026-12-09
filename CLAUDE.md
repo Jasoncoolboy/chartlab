@@ -41,6 +41,12 @@ v0.14.0 setups: a system publishes with `setups_io.publish(...)` (or `run.py pub
 `workspace/setups/<system>/<Malaysian date>_<study>.json`, checked like the page and written atomically; the page
 module is `assets/workstation/setups.js`; the owner's marks and notes live in `<file>.review.json` (revision,
 409). The guideline for every system: `docs/SETUPS_GUIDE.md`.
+Round 6 (2026-12-09, `docs/ROUND6_PLAN.md`): v0.15.0 alert pictures, v0.16.0 push stream, v0.17.0 page tabs.
+v0.15.0: `pictures.py` draws the chart at the moment an alert fired (bars cut at the fire: never a later bar; the
+recipe stored in the event as `pic`) through `browser.py` (headless Edge / Chrome, found by itself; `CHARTLAB_BROWSER`
+= a path or `off`); Telegram / e-mail only, made in the sender (never in the check), a failed picture never stops the
+text. Proven by a cut-at-the-fire comparison with a planted leak (`tests/test_round6_pictures.py`). `tests/cdp.py`
+only re-exports `browser.py`.
 
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 

@@ -393,8 +393,11 @@ class TestSenders(unittest.TestCase):
 
     def test_telegram_config_is_masked_and_a_fired_alert_reaches_the_bot(self):
         token = "123456:SECRET-TOKEN-abcdefgh"
+        # the text path: chart pictures off (round 6; the picture path is tests/test_round6_pictures.py)
         st, j = self.call("PUT", "/api/alerts/config", {"telegram": {"enabled": True, "token": token, "chat_id": "4242",
-                                                                     "api_base": self.fake.url}})
+                                                                     "api_base": self.fake.url},
+                                                        "pictures": {"telegram": False, "email": False}})
+        self.assertEqual(j["pictures"], {"telegram": False, "email": False})
         self.assertEqual(st, 200)
         self.assertNotIn(token, json.dumps(j), "the token never goes back to the page")
         self.assertTrue(j["telegram"]["token_set"])

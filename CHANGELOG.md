@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-09
+
+Round 6, Phase 1: a chart picture with each alert (`docs/ROUND6_PLAN.md` §3). Owner, 2026-12-09: "prepare to send chart picture if browser exists in server support. or else no no need send pic auto detect please", then "yes go with defaults" (Q1-Q5: older price alerts M15; candles + the alert's marks, not the owner's drawings; 120 bars; Telegram and e-mail, the webhook stays text; a digest carries up to 10).
+
+### Added
+
+- **Chart pictures** (`pictures.py`). When a headless browser is found (Microsoft Edge, else Google Chrome; `CHARTLAB_BROWSER` = a path or `off`), each Telegram and e-mail alert carries a PNG of the chart at the moment it fired.
+  - The picture's timeframe is a bar alert's own. A price alert uses the timeframe of the chart it was made on (stored as `chart_tf` from now on), and older alerts use M15.
+  - It shows 120 bars ending at the fired bar. That bar is built from M1 up to the fire minute; for an intrabar touch it also includes the minute still forming then. **No bar after the fire is drawn.**
+  - It marks the alert's level, zone, trend line, previous-period level or indicator (an oscillator and its threshold on their own scale), and the fired bar with an amber line.
+  - The recipe is fixed when the alert fires (`ev["pic"]`), so editing or deleting the alert later does not change the picture.
+- **Sending.**
+  - Telegram (`sendPhoto` / `sendMediaGroup`, multipart, stdlib): the message is the picture's caption when it fits 1,024 characters. Otherwise the text goes first and the picture follows; a digest gets an album of up to 10.
+  - A picture Telegram refuses (4xx) still lets the text go, and the Log says so. A 5xx is tried again later, the whole message.
+  - E-mail: the PNG is attached. The webhook stays text.
+- **The sender makes the picture, never the check pass.**
+  - One browser session per pass, 20 s per picture.
+  - Saved as `workspace/alerts/pictures/<seq>.png` and reused by retries, the other channel and the Log's **Re-send**.
+  - Deleted after 30 days.
+  - A picture that fails never stops the text: "sent; picture failed: <why>".
+- **Alert channels > Chart pictures**: the browser found (or why not), a switch per channel (config `pictures`), and **Telegram / E-mail test + picture** (`POST /api/alerts/test` `{channel, picture: true}`). `GET` / `PUT /api/alerts/config` return `picture_status`; the engine's status carries `pictures`.
+- The static viewer:
+  - **picture mode** `?shot=1` (the chart and a caption line only; `window.__chartlabSettled` once the view settled);
+  - an indicator's `scale` / `precision` with explicit `values` (its own scale at the bottom; `docs/CHART_SPEC.md`).
+
+### Changed
+
+- `browser.py`: the headless driver moved into the package from `tests/cdp.py` (product code never imports from `tests/`). It also finds Google Chrome, and starts the browser without a console window. `tests/cdp.py` re-exports it.
+- `tests/test_alerts.py`'s Telegram text-path test turns pictures off explicitly. The picture path has its own tests.
+
+### Tests
+
+`tests/test_round6_pictures.py` (25). Every channel points at a local fake endpoint.
+- **No look-ahead, shown by cutting the data:**
+  - `cut_bars` on the full data equals `cut_bars` on the data as it stood at the fire, at 300 random fire minutes (M1 / M15 / H1, intrabar too);
+  - the engine's whole picture spec (bars and marks) equals the cut data on priceData's real bars at 24 random minutes, 16 H1 closes (RSI vs 60, EMA 9 vs 21) and 12 minutes around FTMO server midnights (a previous-day high);
+  - a PLANTED leak (the fired bin taken whole from the finished frame) is caught in 238 of 243 synthetic fires and on real data.
+- Digits: EURUSD 5, XAUUSD 2, closes unrounded.
+- The senders: caption, long text, album (10 max), a refused picture, a 5xx, e-mail attachments, the webhook.
+- The engine: made once, a failed picture, no browser, switched off, a digest, and the check pass never waits. Control: the planted slow picture slows the sender.
+- The page: the panel, the switches, a test picture, and `chart_tf` from the dialog.
+
+`tests/test_round5_fixes.py::test_b3_crosshair_visible_over_a_filled_rectangle` failed once in a full run: its rectangle was the last 40 bars' own high and low, 14 px tall in that run's view, so the pixel probe had 6 rows to look at and found none. The test fault is fixed: the rectangle's prices now come from pixels (25 % to 65 % of the pane), and the probe refuses a rectangle under 100 px. It passed 3 runs in 3.
+
+| measured on this PC, 2026-12-09 (`python tests/bench_round6.py pictures`, real EURUSD bars, Microsoft Edge) | time |
+|---|---|
+| the picture's spec (bars cut at the fire + the marks): a level on M15 / RSI 14 vs 70 on H1, median of 20 | 2 / 3 ms |
+| the first picture of a sender pass (the headless browser starts) | 1,311 ms |
+| each next picture in the same pass (a digest's album) | 368 ms |
+| PNG size (1000 x 560) | 25 kB |
+| the sender, one Telegram message, text only (local fake endpoint) | 3 ms |
+| the sender, one Telegram message + its picture (made and sent) | 1,563 ms |
+| the check pass (what fires the alert): never waits for a picture (control: a planted 2 s picture slows the sender only) | unchanged |
+| ChartLab's whole suite (448 tests, the page tests in headless Edge included) | 9 min 31 s |
+
 ## [0.14.1] - 2026-12-09
 
 Two fixes found while resolving the known intermittent test failure (`test_round5_desk.py::test_typed_timeframe_on_a_chart`, owner 2026-12-09: "resolve the known intermitten test failure please"). It had two separate causes; both were real page faults, not test faults.

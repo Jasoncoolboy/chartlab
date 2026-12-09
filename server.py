@@ -40,7 +40,7 @@ API (every time is UTC epoch seconds)::
     GET  /api/alerts/distance                        each price alert's level now and its distance from the price
     GET  /api/alerts/meta                            conditions, indicators, zones, sounds the dialog offers
     GET  /api/alerts/config         PUT same         channels (Telegram, e-mail, webhook); secrets never sent back
-    POST /api/alerts/test           {channel}        send a test message
+    POST /api/alerts/test           {channel, picture?}  send a test message (+ a chart picture, round 6)
     POST /api/alerts/chats                           Telegram chats that messaged the bot (to find the chat id)
     POST /api/alerts/check                           check now (the engine also checks every interval_s)
     GET  /api/practice              PUT /api/practice/{name}   practice-trade journals from replay
@@ -84,7 +84,8 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import pandas as pd
 
-from . import __version__, adding, alerts, chart, feeds, pricedata, setups, setups_io, sources, terminal, watchlists
+from . import (__version__, adding, alerts, chart, feeds, pictures, pricedata, setups, setups_io, sources, terminal,
+               watchlists)
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -462,7 +463,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if path == "/api/alerts/meta":
                     return self._json(alerts.meta())
                 if path == "/api/alerts/config":
-                    return self._json(store.config())
+                    return self._json({**store.config(), "picture_status": pictures.status()})
                 if path == "/api/practice":
                     files = sorted((p.stem for p in (ws.path / "practice").glob("*.json") if NAME.match(p.stem)),
                                    reverse=True)
@@ -560,7 +561,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                         liveset._wake.set()                     # the live set follows the list at once
                     return self._json({"ok": True, "rev": rev, "doc": doc})
                 if path == "/api/alerts/config":
-                    return self._json(store.set_config(body))
+                    return self._json({**store.set_config(body), "picture_status": pictures.status()})
                 if path.startswith("/api/alerts/"):
                     return self._json({"alert": store.update(path.rsplit("/", 1)[1], body or {},
                                                              symbol_info=feed.symbol_info, drawings_of=drawings_of,
@@ -614,11 +615,8 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     ch = (body or {}).get("channel")
                     if ch not in ("telegram", "email", "webhook"):
                         raise HttpError(400, "channel must be telegram, email or webhook")
-                    cfg = store.config(raw=True)
-                    text = ("ChartLab test message: alerts can reach you here. "
-                            f"({alerts.fmt_time(alerts._now(), cfg.get('tz') or 'MYT')})")
-                    return self._json({"ok": True, "result": alerts.send(ch, cfg[ch], "ChartLab test message", text,
-                                                                         {"test": True})})
+                    # with "picture": true a chart picture too (round 6; Telegram and e-mail)
+                    return self._json({"ok": True, "result": engine.send_test(ch, bool((body or {}).get("picture")))})
                 if path == "/api/alerts/chats":
                     return self._json({"chats": alerts.telegram_chats(store.config(raw=True)["telegram"])})
                 if path == "/api/terminal/open":

@@ -181,10 +181,12 @@ class Round5FixesPageTest(unittest.TestCase):
         self.b.eval("WS.setLayout('1')")
         self.idle()
         self.b.eval("WS.state().magnet = 'off'")
+        # the rectangle's prices come from PIXELS (25 % .. 65 % of the pane): the last bars' own high / low made it
+        # 14 px tall in one full-suite run (2026-12-09: a zoomed-out view), and the probe below then had nothing to test
         g = self.b.eval("""(function(){var c=WS.cells()[0], ts=c.chart.timeScale(), n=c.B.t.length, off=WS.debug().off;
-          var t1=c.B.t[n-60]+off, t2=c.B.t[n-20]+off, hi=Math.max.apply(null,c.B.h.slice(n-60,n-20)), lo=Math.min.apply(null,c.B.l.slice(n-60,n-20));
+          var r=c.chEl.getBoundingClientRect(), s=c.series;
+          var t1=c.B.t[n-60]+off, t2=c.B.t[n-20]+off, hi=s.coordinateToPrice(r.height*0.25), lo=s.coordinateToPrice(r.height*0.65);
           c.dm.add({kind:'rectangle', points:[{time:t1,price:hi},{time:t2,price:lo}]});
-          var r=c.chEl.getBoundingClientRect();
           return {left:r.left, top:r.top, x1:ts.timeToCoordinate(t1), x2:ts.timeToCoordinate(t2),
                   y1:c.series.priceToCoordinate(hi), y2:c.series.priceToCoordinate(lo)};})()""")
         mx = g["left"] + (g["x1"] + g["x2"]) / 2
@@ -195,6 +197,7 @@ class Round5FixesPageTest(unittest.TestCase):
         import base64
         img = Image.open(io.BytesIO(base64.b64decode(png))).convert("RGB")
         top, bot = int(g["top"] + g["y1"]) + 4, int(g["top"] + g["y2"]) - 4
+        self.assertGreater(bot - top, 100, "the probe needs a tall rectangle (else it tests nothing)")
         near = lambda p: all(abs(a - b) <= 24 for a, b in zip(p, CROSS))
         hits = 0
         for yy in range(top, bot):

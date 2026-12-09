@@ -258,9 +258,11 @@ def zones_from_rows(rows) -> list:
 
 def _norm_indicator(ind: dict) -> dict:
     out = {}
-    for k in ("name", "color", "values", "type", "width"):
+    for k in ("name", "color", "values", "type", "width", "scale"):
         if ind.get(k) is not None:
             out[k] = ind[k]
+    if ind.get("precision") is not None:
+        out["precision"] = int(ind["precision"])
     if "period" in ind and ind["period"] is not None:
         out["period"] = int(ind["period"])
     elif ind.get("n") is not None:

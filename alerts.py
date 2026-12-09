@@ -121,7 +121,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from . import indicators, sources, timeframes
+from . import indicators, pictures, sources, timeframes
 from .feeds import seconds as tf_seconds
 
 CONDITIONS = {
@@ -184,7 +184,8 @@ PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_]+)\s*\}\}")
 HHMM = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*$")
 ARM_KEYS = ("symbol", "scope", "cond", "geom", "tf", "trigger")   # an edit of one of these re-arms the alert
 SETTINGS = ("symbol", "scope", "cond", "geom", "tf", "trigger", "repeat", "cooldown_min", "message", "channels",
-            "expires", "label", "hours", "sound")
+            "expires", "label", "hours", "sound", "chart_tf")
+PICTURE_CHANNELS = ("telegram", "email")  # Q4 (round 6): the webhook stays text
 
 
 class AlertError(ValueError):
@@ -635,16 +636,29 @@ def _post(url: str, body: bytes, headers: dict, timeout: float = 15.0) -> bytes:
         return r.read()
 
 
-def send_telegram(cfg: dict, text: str, timeout: float = 15.0) -> str:
-    token, chat = cfg.get("token"), str(cfg.get("chat_id") or "").strip()
-    if not token or not chat:
-        raise SendError("Telegram needs a bot token and a chat id (Alerts > Channels)")
-    base = (cfg.get("api_base") or "https://api.telegram.org").rstrip("/")
+def multipart(fields: dict, files: list) -> tuple:
+    """(body, content type) of a multipart/form-data request: ``fields`` {name: text}, ``files`` [(name, filename,
+    bytes, content type)]. Stdlib only."""
+    boundary = "chartlab" + secrets.token_hex(12)
+    out = []
+    for k, v in fields.items():
+        out += [f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n".encode("utf-8"),
+                str(v).encode("utf-8"), b"\r\n"]
+    for name, fname, data, ctype in files:
+        out += [f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n"
+                f"Content-Type: {ctype}\r\n\r\n".encode("utf-8"), bytes(data), b"\r\n"]
+    out.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(out), f"multipart/form-data; boundary={boundary}"
+
+
+class _PictureRefused(SendError):
+    """Telegram answered a picture with an HTTP error (the text can still go)."""
+
+
+def _telegram_call(base: str, token: str, method: str, body: bytes, ctype: str, timeout: float) -> dict:
     try:
-        raw = _post(f"{base}/bot{token}/sendMessage",
-                    json.dumps({"chat_id": chat, "text": text[:4096], "disable_web_page_preview": True}).encode("utf-8"),
-                    {"Content-Type": "application/json"}, timeout)
-        body = json.loads(raw.decode("utf-8") or "{}")
+        raw = _post(f"{base}/bot{token}/{method}", body, {"Content-Type": ctype}, timeout)
+        out = json.loads(raw.decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         detail = ""
         with exc:                                                # its response closed now, not by the garbage collector
@@ -652,12 +666,72 @@ def send_telegram(cfg: dict, text: str, timeout: float = 15.0) -> str:
                 detail = json.loads(exc.read().decode("utf-8")).get("description", "")
             except Exception:                                    # noqa: BLE001
                 pass
-        raise SendError(_redact(f"Telegram HTTP {exc.code} {detail}".strip(), token)) from None
+        # a picture Telegram REFUSES (4xx: too big, bad photo) lets the text go alone; a 5xx is tried again later
+        err = _PictureRefused if method != "sendMessage" and 400 <= exc.code < 500 else SendError
+        raise err(_redact(f"Telegram HTTP {exc.code} {detail}".strip(), token)) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise SendError(_redact(f"Telegram: {exc}", token)) from None
-    if not body.get("ok"):
-        raise SendError(_redact(f"Telegram: {body.get('description') or body}", token))
-    return "sent"
+    if not out.get("ok"):
+        err = _PictureRefused if method != "sendMessage" else SendError
+        raise err(_redact(f"Telegram: {out.get('description') or out}", token))
+    return out
+
+
+def _pictures_word(n: int) -> str:
+    return "picture" if n == 1 else f"{n} pictures"
+
+
+def send_telegram(cfg: dict, text: str, timeout: float = 15.0, pictures=None, captions=None) -> str:
+    """The message; with ``pictures`` (PNG paths, round 6) also the chart picture(s): one picture with the message
+    as its caption when it fits Telegram's 1,024 characters, else the text first and then the picture (or an album of
+    up to 10). A refused picture never stops the text: the result says so ("sent; picture refused: ...")."""
+    token, chat = cfg.get("token"), str(cfg.get("chat_id") or "").strip()
+    if not token or not chat:
+        raise SendError("Telegram needs a bot token and a chat id (Alerts > Channels)")
+    base = (cfg.get("api_base") or "https://api.telegram.org").rstrip("/")
+    pics = [Path(x) for x in (pictures or [])][:pictures_max()]
+    caps = list(captions or [])
+
+    def message():
+        _telegram_call(base, token, "sendMessage",
+                       json.dumps({"chat_id": chat, "text": text[:4096], "disable_web_page_preview": True}).encode("utf-8"),
+                       "application/json", timeout)
+
+    if not pics:
+        message()
+        return "sent"
+    try:
+        datas = [x.read_bytes() for x in pics]
+    except OSError as exc:
+        message()
+        return f"sent; picture not read: {exc}"
+    if len(datas) == 1 and len(text) <= 1024:
+        body, ctype = multipart({"chat_id": chat, "caption": text}, [("photo", "chart.png", datas[0], "image/png")])
+        try:
+            _telegram_call(base, token, "sendPhoto", body, ctype, timeout)
+            return "sent + picture"
+        except _PictureRefused as exc:
+            message()
+            return f"sent; picture refused: {exc}"
+    message()
+    try:
+        if len(datas) == 1:
+            cap = (caps[0] if caps else text.split("\n", 1)[0])[:1024]
+            body, ctype = multipart({"chat_id": chat, "caption": cap}, [("photo", "chart.png", datas[0], "image/png")])
+            _telegram_call(base, token, "sendPhoto", body, ctype, timeout)
+        else:
+            media = [{"type": "photo", "media": f"attach://p{i}", **({"caption": caps[i][:1024]} if i < len(caps) else {})}
+                     for i in range(len(datas))]
+            body, ctype = multipart({"chat_id": chat, "media": json.dumps(media)},
+                                    [(f"p{i}", f"chart{i}.png", d, "image/png") for i, d in enumerate(datas)])
+            _telegram_call(base, token, "sendMediaGroup", body, ctype, timeout)
+    except SendError as exc:                                     # the text went: never sent twice by a retry
+        return f"sent; {_pictures_word(len(datas))} failed: {exc}"
+    return f"sent + {_pictures_word(len(datas))}"
+
+
+def pictures_max() -> int:
+    return pictures.MAX_PER_MESSAGE
 
 
 def telegram_chats(cfg: dict) -> list:
@@ -686,7 +760,7 @@ def telegram_chats(cfg: dict) -> list:
     return list(chats.values())
 
 
-def send_email(cfg: dict, subject: str, text: str, timeout: float = 20.0) -> str:
+def send_email(cfg: dict, subject: str, text: str, timeout: float = 20.0, pictures=None) -> str:
     host, to = cfg.get("host"), cfg.get("to")
     if not host or not to:
         raise SendError("e-mail needs an SMTP host and a recipient (Alerts > Channels)")
@@ -694,6 +768,13 @@ def send_email(cfg: dict, subject: str, text: str, timeout: float = 20.0) -> str
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = subject, cfg.get("from") or cfg.get("user") or "chartlab@localhost", to
     msg.set_content(text)
+    attached, note = 0, ""
+    for i, x in enumerate(list(pictures or [])[:pictures_max()]):      # the chart picture(s) attached (round 6)
+        try:
+            msg.add_attachment(Path(x).read_bytes(), maintype="image", subtype="png", filename=f"chartlab_chart{i + 1}.png")
+            attached += 1
+        except OSError as exc:
+            note = f"; picture not read: {exc}"
     try:
         if sec == "ssl":
             s = smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl.create_default_context())
@@ -712,7 +793,7 @@ def send_email(cfg: dict, subject: str, text: str, timeout: float = 20.0) -> str
                 pass
     except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
         raise SendError(_redact(f"e-mail: {exc}", cfg.get("password"))) from None
-    return "sent"
+    return (f"sent + {_pictures_word(attached)}" if attached else "sent") + note
 
 
 def send_webhook(cfg: dict, text: str, payload: dict, timeout: float = 15.0) -> str:
@@ -748,12 +829,14 @@ def send_webhook(cfg: dict, text: str, payload: dict, timeout: float = 15.0) -> 
 
 
 def send(channel: str, conf: dict, subject: str, text: str, payload: dict | None = None,
-         timeout: float | None = None) -> str:
+         timeout: float | None = None, pictures=None, captions=None) -> str:
+    """One message on one channel. ``pictures``: PNG paths for Telegram and e-mail (round 6); the webhook ignores
+    them."""
     kw = {} if timeout is None else {"timeout": timeout}
     if channel == "telegram":
-        return send_telegram(conf, text, **kw)
+        return send_telegram(conf, text, pictures=pictures, captions=captions, **kw)
     if channel == "email":
-        return send_email(conf, subject, text, **kw)
+        return send_email(conf, subject, text, pictures=pictures, **kw)
     if channel == "webhook":
         return send_webhook(conf, text, payload or {}, **kw)
     raise SendError(f"unknown channel {channel!r}")
@@ -766,6 +849,7 @@ DEFAULT_CONFIG = {
     "email": {"enabled": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "",
               "from": "", "to": ""},
     "webhook": {"enabled": False, "url": "", "format": "json"},
+    "pictures": {"telegram": True, "email": True},     # a chart picture when a browser is found (round 6)
     "quiet": {"enabled": False, "from": "23:00", "to": "07:00", "tz": "MYT", "channels": ["telegram", "email"]},
     "heartbeat": {"enabled": False, "at": "08:00", "tz": "MYT", "channels": ["telegram"]},
     "presets": [],
@@ -912,6 +996,9 @@ class AlertStore:
             for key in ("link", "notify_stop"):
                 if key in body:
                     saved[key] = bool(body[key])
+            if isinstance(body.get("pictures"), dict):
+                saved["pictures"] = {ch: bool(body["pictures"].get(ch, (saved.get("pictures") or {}).get(ch, True)))
+                                     for ch in PICTURE_CHANNELS}
             for sec in ("telegram", "email", "webhook"):
                 if not isinstance(body.get(sec), dict):
                     continue
@@ -1037,6 +1124,12 @@ class AlertStore:
         if kind == "time" and "at" in geom and geom["at"] <= now and (not cur or "geom" in body):
             raise AlertError("the reminder's time is in the past")
         fam = family({"geom": geom, "cond": cond})
+        chart_tf = None                          # the chart it was made on: the picture's timeframe (round 6)
+        if src.get("chart_tf") not in (None, ""):
+            try:
+                chart_tf = timeframes.canonical(str(src["chart_tf"]).upper())
+            except timeframes.TimeframeError as exc:
+                raise AlertError(f"chart_tf: {exc}") from None
         tf = "M1"
         if fam == "bar":
             raw = str(src.get("tf") or "M1").upper()
@@ -1091,6 +1184,7 @@ class AlertStore:
                 "repeat": repeat, "cooldown_min": cooldown, "message": str(src.get("message") or "")[:500],
                 "channels": _channels(channels), "expires": expires, "label": label,
                 "hours": _hours(src.get("hours")) if kind != "time" else None, "drawing": drawing, "sound": sound,
+                "chart_tf": chart_tf,
                 "digits": int((info or {}).get("digits") or cur.get("digits") or 5),
                 "pip": (info or {}).get("pip") or cur.get("pip")}
 
@@ -1347,6 +1441,9 @@ class AlertEngine:
         self._alive_at = 0.0
         self.hb_next = None
         self.sent_count = 0
+        self._pic_fail: dict = {}                # seq -> why its picture could not be made (not tried again)
+        self._pic_clean_at = 0.0                 # the last clean-up of old pictures
+        self.pictures_made = 0
 
     def start(self) -> None:
         self._report_gap()
@@ -1391,7 +1488,7 @@ class AlertEngine:
                 "interval_s": self._interval(),
                 "last_error": self.last_error, "data_last": self.data_last, "feed": getattr(self.feed, "name", ""),
                 "live": self._live_status(), "health": dict(self.health), "outbox": out, "sent": self.sent_count,
-                "heartbeat_next": self.hb_next}
+                "heartbeat_next": self.hb_next, "pictures": {**pictures.status(), "made": self.pictures_made}}
 
     def _live_status(self):
         fn = getattr(self.feed, "live_status", None)
@@ -2050,11 +2147,15 @@ class AlertEngine:
         msg = render(a.get("message") or "", ctx)
         text = (f"ChartLab reminder: {a['name']}\n{what}\n" + (f"{msg}\n" if msg else "")
                 + f"Detected {fmt_time(now, tz)}" + (f"\nChart: {link}" if link else ""))
-        return self.store.add_event({"alert": a["id"], "symbol": sym, "name": a["name"], "tf": "", "bar_t": int(due),
-                                     "price": None, "level": None, "text": text, "message": msg,
-                                     "channels": list(a["channels"]), "detected": int(now), "sent": {},
-                                     "intrabar": False, "late": bool(late), "link": link, "reminder": True,
-                                     "sound": a.get("sound") or ""})
+        ev = {"alert": a["id"], "symbol": sym, "name": a["name"], "tf": "", "bar_t": int(due),
+              "price": None, "level": None, "text": text, "message": msg,
+              "channels": list(a["channels"]), "detected": int(now), "sent": {},
+              "intrabar": False, "late": bool(late), "link": link, "reminder": True,
+              "sound": a.get("sound") or ""}
+        if sym and any(c in PICTURE_CHANNELS for c in a["channels"]):
+            ev["pic"] = self._pic_recipe(a, sym, int(due), "M1", name=a["name"], digits=int(a.get("digits") or 5),
+                                         tz=tz)
+        return self.store.add_event(ev)
 
     # ----------------------------------------------------------- firing
     def _link(self, sym: str, tf: str, bar_t: int) -> str:
@@ -2114,7 +2215,188 @@ class AlertEngine:
               "level": level, "text": text, "message": msg, "channels": list(a["channels"]),
               "detected": int(now), "sent": {}, "intrabar": bool(intrabar), "late": bool(late), "link": link,
               "sound": a.get("sound") or ""}
+        if any(c in PICTURE_CHANNELS for c in a["channels"]):
+            ev["pic"] = self._pic_recipe(a, sym, int(bar_t), bar_tf, intrabar=intrabar, close=close, high=high,
+                                         low=low, name=name, digits=d, tz=tz)
         return self.store.add_event(ev)
+
+    # ----------------------------------------------------------- chart pictures (round 6)
+    def _pic_recipe(self, a: dict, sym: str, bar_t: int, bar_tf: str, *, intrabar: bool = False, close=None,
+                    high=None, low=None, name: str = "", digits: int = 5, tz: str = "MYT") -> dict | None:
+        """What the picture of this fire shows, fixed NOW (a later edit or delete of the alert does not change it):
+        the symbol, the picture's timeframe (a bar alert's own; else the chart it was made on, else M15), the end of
+        the complete M1 minutes that count (``upto``), the M1 bar still forming at an intrabar fire (``part``), the
+        alert's geometry and condition. No bar after ``upto`` (+ ``part``) is ever drawn."""
+        if not sym:
+            return None
+        fam = family(a)
+        tf = a["tf"] if fam == "bar" else (a.get("chart_tf") or pictures.DEFAULT_TF)
+        part = None
+        if fam == "bar":
+            upto = self._bar_end(sym, bar_tf, bar_t)
+        elif fam == "time":
+            upto = int(bar_t) // 60 * 60
+        elif intrabar:
+            upto = int(bar_t)
+            f = None
+            try:
+                f = self.feed.forming(sym, "M1") if getattr(self.feed, "live", None) is not None else None
+            except Exception:                                    # noqa: BLE001
+                f = None
+            o = float(f["o"]) if f and int(f.get("t", -1)) == int(bar_t) else float(close)
+            part = {"t": int(bar_t), "o": o, "h": float(high), "l": float(low), "c": float(close)}
+        else:
+            upto = int(bar_t) + 60
+        price = f" · {close:.{digits}f}" if close is not None else ""
+        return {"symbol": sym, "tf": tf, "upto": int(upto), "part": part, "geom": json.loads(json.dumps(a["geom"])),
+                "cond": a.get("cond") or "", "digits": int(digits), "bar_t": int(bar_t), "tz": tz,
+                "title": f"{name} · {sym} {tf}{price} · {fmt_time(bar_t, tz)}"}
+
+    def _pic_warm(self, g: dict) -> int:
+        if g.get("kind") == "multi":
+            return max([self._pic_warm(x["geom"]) for x in g["parts"]] or [0])
+        if g.get("kind") == "indicator":
+            return min(pictures.WARM_MAX, max([indicators.warmup(x) for x in (g["a"], g["b"]) if x["src"] == "ind"]
+                                              or [0]))
+        return 0
+
+    def _pic_marks(self, rec: dict, rows: dict, cut: int, t_end: int) -> dict:
+        """The alert's marks on the picture: a level / zone as zones, a line / period level / indicator as lines
+        (values per drawn bar; an oscillator and its threshold on their own scale)."""
+        sym, d = rec["symbol"], int(rec.get("digits") or 5)
+        times = np.asarray(rows["t"][cut:], dtype=np.int64)
+        t0 = int(times[0])
+        o, h, lo, c, v = (np.asarray(rows[k], dtype=np.float64) for k in ("o", "h", "l", "c", "v"))
+        zones, lines = [], []
+
+        def add(g, cond):
+            k = g["kind"]
+            if k == "level":
+                zones.append(pictures.level_zone(g["price"], t0, t_end, f"alert {g['price']:.{d}f}"))
+            elif k == "zone":
+                zones.append({"start": int(g.get("t1") or t0), "end": int(g.get("t2") or t_end), "low": g["low"],
+                              "high": g["high"], "label": "alert zone", "color": pictures.MARK_COLOR, "opacity": 0.14})
+            elif k == "line":
+                lines.append({"name": "alert line", "values": level_at(g, times), "color": pictures.MARK_COLOR})
+            elif k == "period":
+                vals = self._period_level(sym, g, times)
+                lines.append({"name": PERIOD_LEVELS[g["level"]].format(tf=g["tf"]), "values": vals,
+                              "color": pictures.MARK_COLOR})
+            elif k == "indicator":
+                osc = any(x["src"] == "ind" and x["id"] in pictures.OSCILLATORS for x in (g["a"], g["b"]))
+                for i, x in enumerate((g["a"], g["b"])):
+                    if x["src"] == "ind":
+                        mine = x["id"] in pictures.OSCILLATORS
+                        prec = 2 if x["id"] in ("RSI", "STOCH") else 0 if x["id"] == "VOL" else d
+                        vals = indicators.calc(x, o, h, lo, c, v)[cut:]
+                        lines.append({"name": indicators.label(x), "values": vals,
+                                      "color": (pictures.LINE_COLOR, "#00bcd4")[i], "scale": "osc" if mine else None,
+                                      "precision": prec if mine else None})
+                    elif x["src"] == "value":
+                        if osc:
+                            lines.append({"name": f"{x['value']:g}", "values": np.full(len(times), x["value"]),
+                                          "color": pictures.MARK_COLOR, "width": 1, "scale": "osc", "precision": 2})
+                        else:
+                            zones.append(pictures.level_zone(x["value"], t0, t_end, f"{x['value']:.{d}f}"))
+            elif k == "multi":
+                for part in g["parts"]:
+                    add(part["geom"], part["cond"])
+
+        add(rec["geom"], rec.get("cond") or "")
+        return {"zones": zones, "lines": lines}
+
+    def picture_spec(self, rec: dict) -> dict:
+        """The chart spec of one picture (``pictures.make_spec``): bars cut at the fire, the alert's marks."""
+        sym, tf = rec["symbol"], rec["tf"]
+        old = getattr(self._tl, "c", None)
+        self._tl.c = {"fr": {}, "ind": {}, "held": None}
+        try:
+            fr, m1 = self._frame(sym, tf), self._frame(sym, "M1")
+            rows = pictures.cut_bars(fr, m1, upto=int(rec["upto"]), part=rec.get("part"),
+                                     bin_open=lambda t: self._bin_open(sym, tf, int(t)), n=pictures.PIC_BARS,
+                                     warm=self._pic_warm(rec["geom"]))
+            if not rows["t"]:
+                raise pictures.PictureError(f"no {sym} {tf} bars before the fire")
+            cut = max(0, len(rows["t"]) - pictures.PIC_BARS)
+            t_end = self._bar_end(sym, tf, int(rows["t"][-1]))
+            marks = self._pic_marks(rec, rows, cut, t_end)
+            drawn = {k: rows[k][cut:] for k in ("t", "o", "h", "l", "c", "v")}
+            drawn["fired"] = None if rows["fired"] is None else rows["fired"] - cut
+            return pictures.make_spec(rec, drawn, marks=marks, bar_end=t_end, tz=rec.get("tz") or "MYT")
+        finally:
+            self._tl.c = old
+
+    def _pictures_for(self, cfg: dict, ch: str, recs: list) -> tuple:
+        """``(paths, captions, note)`` for one message on ``ch``: ``recs`` = [(seq, recipe)]. Nothing (and no note)
+        when the channel takes no picture, the owner turned it off, or no browser is found: the text goes as before.
+        Each picture is made once (``<alerts>/pictures/<seq>.png``) and reused by retries, the other channel and the
+        Log's re-send; one that failed is not tried again."""
+        if ch not in PICTURE_CHANNELS or not (cfg.get("pictures") or {}).get(ch, True):
+            return [], [], ""
+        recs = [(seq, r) for seq, r in recs if r][:pictures.MAX_PER_MESSAGE]
+        if not recs or not pictures.status()["ok"]:
+            return [], [], ""
+        folder = self.store.folder / "pictures"
+        paths, caps, fails = [], [], []
+        if time.time() - self._pic_clean_at > 86400:
+            self._pic_clean_at = time.time()
+            pictures.clean_old(folder)
+        todo = [(seq, r) for seq, r in recs if not pictures.picture_path(folder, seq).exists()
+                and seq not in self._pic_fail]
+        if todo:
+            with pictures.Renderer(folder) as rd:
+                for seq, r in todo:
+                    try:
+                        rd.render(seq, self.picture_spec(r))
+                        self.pictures_made += 1
+                    except Exception as exc:                     # noqa: BLE001 - the text goes anyway
+                        self._pic_fail[seq] = str(exc)[:300]
+        for seq, r in recs:
+            pth = pictures.picture_path(folder, seq)
+            if pth.exists():
+                paths.append(pth)
+                caps.append(r.get("title") or "")
+            else:
+                fails.append(self._pic_fail.get(seq) or "not made")
+        note = ""
+        if fails:
+            note = (f"picture failed: {fails[0]}" if len(fails) == 1 else f"{len(fails)} pictures failed: {fails[0]}")
+        return paths, caps, note
+
+    def send_test(self, ch: str, picture: bool = False) -> str:
+        """The Channels panel's test message; with ``picture`` a chart picture too (the last 120 M15 bars of EURUSD,
+        or the first symbol, with a level at the last close)."""
+        cfg = self.store.config(raw=True)
+        text = f"ChartLab test message: alerts can reach you here. ({fmt_time(_now(), cfg.get('tz') or 'MYT')})"
+        if not picture:
+            return send(ch, cfg[ch], "ChartLab test message", text, {"test": True})
+        if ch not in PICTURE_CHANNELS:
+            raise AlertError(f"{ch} messages carry no picture (Telegram and e-mail do)")
+        st = pictures.status(force=True)
+        if not st["ok"]:
+            raise AlertError(f"no chart picture on this PC: {st['why']}")
+        syms = [x["symbol"] for x in self.feed.symbols()] if hasattr(self.feed, "symbols") else ["EURUSD"]
+        sym = "EURUSD" if "EURUSD" in syms else syms[0]
+        m1 = self.feed.frame(sym, "M1")
+        if not len(m1.t):
+            raise AlertError(f"{sym} has no bars")
+        try:
+            digits = int(self.feed.symbol_info(sym).get("digits") or 5)
+        except Exception:                                        # noqa: BLE001
+            digits = 5
+        last = float(m1.c[-1])
+        a = {"tf": "M1", "geom": {"kind": "level", "price": last}, "cond": "touch", "chart_tf": "M15"}
+        rec = self._pic_recipe(a, sym, int(m1.t[-1]), "M1", close=last, name="ChartLab test picture", digits=digits,
+                               tz=cfg.get("tz") or "MYT")
+        folder = self.store.folder / "pictures"
+        try:
+            with pictures.Renderer(folder) as rd:
+                pth = rd.render("test", self.picture_spec(rec))
+        except Exception as exc:                                 # noqa: BLE001
+            raise AlertError(f"the test picture failed: {exc}") from None
+        self.pictures_made += 1
+        return send(ch, cfg[ch], "ChartLab test message", text + "\nWith a chart picture of " + sym + " M15.",
+                    {"test": True}, pictures=[pth], captions=[rec["title"]])
 
     def _system_event(self, name: str, body: str, channels: list, **extra) -> dict:
         tz, now = self._cfg().get("tz") or "MYT", self._clock()
@@ -2271,7 +2553,8 @@ class AlertEngine:
                     sent[ch] = skip.get(ch, "queued")
                     if ch not in skip:
                         items.append({"seq": ev["seq"], "ch": ch, "tries": 0, "next": now,
-                                      "name": ev.get("name", ""), "text": ev["text"], "payload": self._payload(ev)})
+                                      "name": ev.get("name", ""), "text": ev["text"], "payload": self._payload(ev),
+                                      "pic": ev.get("pic")})
             ev["sent"] = sent
         self.store.log_events(evs)
         if items:
@@ -2335,9 +2618,13 @@ class AlertEngine:
                     text = f"ChartLab: {len(grp)} alerts\n\n" + "\n\n".join(
                         f"{k + 1}) {x['text'][:600]}" for k, x in enumerate(grp))
                     payload = {"digest": [x["payload"] for x in grp]}
+                pics, caps, pnote = self._pictures_for(cfg, ch, [(it["seq"], it.get("pic")) for it in grp])
                 try:
-                    send(ch, conf, subject, text, payload)
-                    res = "sent" if len(grp) == 1 else f"sent (digest of {len(grp)})"
+                    res = send(ch, conf, subject, text, payload, pictures=pics, captions=caps)
+                    if len(grp) > 1:
+                        res = f"{res} (digest of {len(grp)})"
+                    if pnote:
+                        res = f"{res}; {pnote}"
                     for it in grp:
                         self._mark(it["seq"], {ch: res})
                         done.append(it)
@@ -2384,9 +2671,11 @@ class AlertEngine:
             if not conf.get("enabled"):
                 mark(ch, "skipped: channel off")
                 continue
+            pics, caps, pnote = self._pictures_for(cfg, ch, [(ev.get("seq"), ev.get("pic"))])
             for attempt in (1, 2):
                 try:
-                    mark(ch, send(ch, conf, subject, ev["text"], self._payload(ev)))
+                    res = send(ch, conf, subject, ev["text"], self._payload(ev), pictures=pics, captions=caps)
+                    mark(ch, f"{res}; {pnote}" if pnote else res)
                     self.sent_count += 1
                     break
                 except SendError as exc:
