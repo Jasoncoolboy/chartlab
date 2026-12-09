@@ -3,6 +3,38 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
+## START HERE: after round 5 (2026-12-09, afternoon): v0.14.1 + priceData PR #6, DONE
+
+**Owner (2026-12-09 16:2x):** "isnt there any way you can get the cost by your self? yes fix the terminal freezing
+please. can you test the live use and update me? i think the refresh is done, check and see. resolve the known
+intermittent test failure please. do the housekeeping accordingly please."
+
+- [x] 1. Refresh 16:00 (engulfingCore `forward/daily_refresh.py`): UPDATE COMPLETE 16:30 MYT, HTF-vs-M1 CLEAN, 34
+      symbols to 2026-12-09 ~10:00-10:29 server, no unexplained findings; forward scripts done 17:20. It was slow, not
+      hung (the dump step alone 16:00 -> 16:30, one terminal session per symbol).
+- [x] 2. Terminal hang on exit FIXED in priceData (PR #6, merged): `scripts/mt5/terminal_exit.ps1` in all six
+      launchers; ended only 60 s after its OWN journal `stopped with`, only a `/config:` process of its .ini.
+- [x] 3. US100 costs ADOPTED (priceData PR #6): spread 1.65 (draft 1.45 = the probe week's US-session floor; 50
+      recorded weeks say ~1.65), per-hour schedule, commission 0, swap Fri x3, margin rate 2.0, slippage 0.5 assumed.
+      ChartLab no longer says "no FTMO cost model yet" for US100. Evidence priceData `docs/COSTS.md`.
+- [x] 4. Live use tested (port 8799, scratch workspace; the FTMO terminal opened through `terminal.open_terminal`,
+      left open for the owner): attach probe 18,720 / 18,720 minutes equal (13 symbols); the page follows the forming
+      bar (3,000 -> 3,003 bars in 75 s, 15 updates, LIVE legend, countdown, every watchlist row live with spreads, no
+      page errors); a touch alert armed at 3782.28 (bid 3781.98) fired intrabar 7 s later, after arming. The FIRST
+      hand-over at open: every common minute OHLC-equal, 3 one-tick volume differences on the 12-07 re-attach minute,
+      but ok: false everywhere from a priceData window defect (minutes after live stopped counted) -> fixed in
+      `live.py` (PR #6); after the restart integrity ok. Next real hand-over still to be watched (expect ok: true).
+- [x] 5. The intermittent test failure: TWO real page faults, both fixed in v0.14.1 (CHANGELOG):
+  - the page sometimes never started: listen backlog 5 refused connections on Windows -> 128 (2 / 30 -> 0 / 60);
+  - "Value is null": lightweight-charts 5.3.0 kept an indicator line's cached CONFLATED rows at old indices when the
+    time scale shifted; the hover hit test inside setData threw and aborted the load. Fix: `Cell.dropInds()` before
+    the price series' bars change. Stress 200 switches: 677-781 throws -> 0 in 600. Conflation kept (off = 7x slower
+    zoomed-out paint, 39 -> 281 ms). Tests in `tests/test_round5_fixes.py` fail on v0.14.0 (planted controls).
+- [x] 6. Housekeeping: merged branches round5-phase6 / -phase7 deleted (local + origin); the round-5 umbrella item
+      ticked; the owner's untracked `PROJECT_SUMMARY.md` / `temp.txt` untouched (`temp.txt` holds notes of another
+      project, "Aether Desk": the owner's call).
+- [x] 7. Release: ChartLab branch `fixes-0.14.1` -> PR, tag v0.14.1; priceData PR #6 merged.
+
 ## START HERE: round 5 = closer to TradingView (2026-12-07): APPROVED; Phases 1-7 DONE (v0.8.1 to v0.14.0)
 
 **Owner (2026-12-07):**
@@ -36,7 +68,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
 - [x] Phase 1 (v0.8.1): B1-B4 and the layer order. What changed: CHANGELOG 0.8.1.
   - Hooks into the drawing plugin 0.11.2: `dm.magnetOf` is replaced per chart, and `dm.primitive.view.zOrder` is
     set (`setDrawLayer`). A plugin update that renames them makes `test_round5_fixes` fail.
-- [ ] **Owner, 2026-12-07 (after Phase 1): "proceed to complete everything just make sure do tests and check code
+- [x] (Phases 2-7 all done, v0.9.0 to v0.14.0) **Owner, 2026-12-07 (after Phase 1): "proceed to complete everything just make sure do tests and check code
   efficiency and time taken to execute the program and its speed and data integrity and everything is proper".**
   So: Phases 2-7, one stacked branch each (`round5-phase2` from `round5-phase1`, ...), each with tests, timings before /
   after (in the CHANGELOG and `docs/ROUND5_PLAN.md` §10), and the data-integrity checks, then a PR.
@@ -64,7 +96,7 @@ Screenshots were checked: the crosshair inside a filled rectangle, the snap ring
   - [x] page `assets/workstation/watch.js`; categories in the top symbol search.
   - [x] tests `tests/test_round5_watch.py` (18, incl. end to end through priceData's real LiveSync + control);
     `tests/cdp.py` accepts page dialogs; bench `python tests/bench_round5.py watch`. Suite: 343.
-  - ⚠ KNOWN FLAKE, pre-existing (Phase 3 code fails it 2 of 6 runs too): `test_round5_desk.py::test_typed_timeframe_on_a_chart`
+  - ✅ RESOLVED in v0.14.1 (2026-12-09; two page faults, see START HERE). Was: KNOWN FLAKE, pre-existing (Phase 3 code fails it 2 of 6 runs too): `test_round5_desk.py::test_typed_timeframe_on_a_chart`
     sometimes records `Error: Value is null` thrown inside lightweight-charts 5.3.0's line pane view
     (`Ct.Line` -> `a()`, a stale bar index while painting after a timeframe switch with the mouse crosshair on the
     chart). One frame lost; the next paints. Repro: run `tests/test_round5_desk.py` ~6 times. Not fixed yet. Also seen
@@ -251,9 +283,9 @@ allowed for the test.
 
 ## Next
 
-- [ ] Live use: `python run.py serve --live --open` with the FTMO terminal open. Watch the badge. The Alerts tab says
+- [x] (2026-12-09, see START HERE) Live use: `python run.py serve --live --open` with the FTMO terminal open. Watch the badge. The Alerts tab says
       "checks every 1 s".
-- [ ] After the next real refresh, check the hand-over in priceData: `python scripts/live_sync.py --status`, events
+- [x] (2026-12-09: seen; a window defect fixed in priceData PR #6) After the next real refresh, check the hand-over in priceData: `python scripts/live_sync.py --status`, events
       `"kind": "handover"`, `ok: true`.
 - Ideas, not asked for:
   - a push channel instead of the page's 1 s poll;

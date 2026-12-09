@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-09
+
+Two fixes found while resolving the known intermittent test failure (`test_round5_desk.py::test_typed_timeframe_on_a_chart`, owner 2026-12-09: "resolve the known intermitten test failure please"). It had two separate causes; both were real page faults, not test faults.
+
+### Fixed
+
+- **The page sometimes never started** (its scripts failed with `ERR_CONNECTION_REFUSED`). The stdlib server listens with a backlog of 5; on Windows a full backlog refuses the connection instead of retrying, and the page opens about ten requests at once. `ChartLabServer.request_queue_size` = 128. Fresh page loads: 2 never started in 30 before, 0 in 60 after. Test `tests/test_round5_fixes.py::ListenBacklogTest`: 40 connections to a server that accepts none all wait; the control (backlog 5) is refused on Windows, and the test fails on the v0.14.0 server.
+- **"Value is null" thrown inside lightweight-charts 5.3.0** after a timeframe switch or older bars being loaded, with the mouse on the chart. The library re-indexes a line series when the time scale shifts but keeps that series' cached CONFLATED rows at the old indices (seen: rows at 2,631-5,582, cached conflated rows at 49-2,997, the same 2,951 rows shifted). The hover hit test, which runs inside `setData` while the crosshair is on the chart, read them and threw. The throw aborted the load before the indicators were rebuilt, so the stale line stayed and every later mouse move threw again. The page now removes the indicator series BEFORE the price series' bars change (`Cell.dropInds`, in `setData`, `page` and `makeSeries`). Conflation stays on: turning it off for the indicators removed the throw too, but made a zoomed-out 103,000-bar paint 7x slower (median 39 -> 281 ms). Stress: 200 fast timeframe switches under a moving mouse threw 677-781 times before, 0 in 600 after. Test `tests/test_round5_fixes.py::test_timeframe_switches_under_a_moving_crosshair_never_throw` wraps the library's conflated-rows getter and records any row whose index the series lacks; it fails on the v0.14.0 page.
+- The desk test file passed 20 runs in 20 with the backlog fix; the "Value is null" stress above covers the rest (it threw only under fast switches with the mouse moving).
+
+### Changed
+
+- `tests/cdp.py` keeps the top 14 stack frames of every page exception in `b.errors` (minified names, file:line:column).
+
 ## [0.14.0] - 2026-12-09
 
 Round 5, Phase 7: where a system puts its setups (plan §4.6, request 12). Owner, 2026-12-09: "yes start phase 7". The guideline is `docs/SETUPS_GUIDE.md`; the global notes, `docs/AI_INTEGRATION.md` and engulfingCore's `CLAUDE.md` point to it. Data integrity: `tests/test_round5_setups.py`. Bare FTMO times reach the page as an independent New-York-time + 7 h reference gives them across both 2026 DST switches; a refused row writes nothing; a reader never sees half a file.

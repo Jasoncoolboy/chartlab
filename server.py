@@ -666,8 +666,14 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
 class ChartLabServer(ThreadingHTTPServer):
     """The stdlib threading server, quiet about clients that go away: with keep-alive (HTTP/1.1) a closed tab or a
     dropped connection resets the socket while its thread waits for the next request, and the stdlib prints a
-    traceback for each one. Anything else is still printed."""
+    traceback for each one. Anything else is still printed.
+
+    ``request_queue_size``: the stdlib listens with a backlog of 5. On Windows a full backlog REFUSES the connection
+    (Linux retries the SYN), and the page opens about ten requests at once (its scripts, layout, catalogue, bars):
+    when the accept thread was a moment late, scripts failed with ERR_CONNECTION_REFUSED and the page never started
+    (2 of 30 fresh loads, 2026-12-09; ``tests/test_round5_fixes.py::ListenBacklogTest``)."""
     daemon_threads = True
+    request_queue_size = 128
 
     def handle_error(self, request, client_address):
         import sys
