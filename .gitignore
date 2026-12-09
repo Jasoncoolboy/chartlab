@@ -27,3 +27,6 @@ out/
 
 # Workstation: the owner's drawings, layouts, setup files and exports
 workspace/
+
+# Local archive: notes kept on this PC only (the repo is public)
+archive/
