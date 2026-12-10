@@ -533,16 +533,16 @@ class AddPageTest(unittest.TestCase):
         self.open_page("add1")
         self.b.eval("WS.watch().add('EURSEK'); WS.watch().add('ETHUSD'); WS.watch().add('US100.CASH')")
         self.b.wait("WS.watch().debug().states.EURSEK === 'missing'", timeout=10)
-        # a refusal: priceData's reason in the card, nothing queued
+        # a refusal: priceData's reason in the card, nothing queued (round 7: asked before the click, no button)
         self.b.eval("WS.watch().open('ETHUSD')")
-        self.b.wait("document.getElementById('addGo')", timeout=10)
-        self.b.eval("document.getElementById('addGo').click()")
-        self.b.wait("document.getElementById('addErr').textContent.length > 0", timeout=10)
-        self.assertIn("cannot be added by priceData's job", self.b.eval("document.getElementById('addErr').textContent"))
+        self.b.wait("document.getElementById('addNo')", timeout=10)
+        self.assertIn("cannot be added by priceData's job", self.b.eval("document.getElementById('addNo').textContent"))
+        self.assertFalse(self.b.eval("!!document.getElementById('addGo')"))
         self.assertEqual(self.runner.calls, [])
         # "Add to priceData": queued through priceData, the row turns ⬇ with its step, the card shows the progress
         self.b.eval("WS.watch().open('EURSEK')")
-        self.b.wait("document.getElementById('addGo') && document.getElementById('addCard').dataset.s === 'EURSEK'", timeout=10)
+        self.b.wait("document.getElementById('addGo') && !document.getElementById('addGo').disabled && "
+                    "document.getElementById('addCard').dataset.s === 'EURSEK'", timeout=10)
         self.b.eval("document.getElementById('addGo').click()")
         self.b.wait("WS.watch().debug().states.EURSEK === 'adding'", timeout=10)
         self.assertEqual(len(self.runner.calls), 1)

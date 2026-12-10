@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-10
+
+Round 7, Phase 2 (`docs/ROUND7_PLAN.md`). Owner, 2026-12-10:
+- "when draw rectangle and press on it no pop up or anything to change its style or colour";
+- "a measure tool to quickly from point a to point b or while form point a to wherever the cursor goes it
+  calculates the price change, percentage and pips and points. do a nice clean one";
+- "when add symbol then press Add to priceData no progress no ntg showing if running or what please cater for it".
+
+### Added
+
+- **Drawing style bar** (`assets/workstation/drawstyle.js`). Click a drawing and a small bar floats over it:
+  - line colour, fill colour + opacity (shapes), text colour + size (text tools), line width, line style;
+  - lock, ⚙, delete;
+  - a palette of 36 colours plus a custom colour; drag the bar by its grip.
+
+  Each change is an ordinary drawing change: saved, one undo step, sent to the other charts and windows.
+  ⚙ or a double-click opens every setting of the drawing:
+  - the changes show at once;
+  - **Apply** saves them as one change;
+  - **Cancel**, Esc or ✕ put the drawing back;
+  - **Reset to default** gives the tool's own style back.
+
+  New drawings of a tool start with the last style chosen for it (`drawStyles` in the layout, like the favourite
+  tools). The setup drawings keep the tool's own style.
+  The bar is off while a drawing tool places points. The first full test run caught it floating over the chart and
+  taking the next tool's click (`test_round5_fixes`); the new test fails without the fix.
+- **Measure tool** (`assets/workstation/measure.js`). Shift+click a chart, or the ruler on the tool bar and then a
+  click, to set A. The box then follows the cursor and shows:
+  - the price change and its %;
+  - pips (priceData's pip) and points (the instrument's smallest step);
+  - the bars and the time between.
+
+  A second click fixes B. A third click, Esc, or a new symbol or timeframe clears it. The magnet snaps both ends,
+  like the crosshair and the drawings (Ctrl flips it). Nothing is saved. Clicks are read from the chart's own
+  pointer events: lightweight-charts drops a click that comes within its double-click time, so a quick A-then-B
+  lost B.
+- **Adding a symbol: the card says what is happening** (`watch.js`, `adding.py`):
+  - before the click, priceData's own check (`GET /api/pricedata/check`, read-only). A symbol its job cannot add
+    gets the reason in a red box and no button. The **+** search marks it ⊘ (`cannot_add` in `/api/catalog`,
+    priceData's `classify`);
+  - after the click, a step list (`GET /api/pricedata/progress`). Each step shows ✓ done with its time, the running
+    one with its time and the expected time, or the ones to come. Also shown:
+    - a progress bar and "about N min left";
+    - the job's last log lines and the files it has staged;
+    - why it waits (another priceData job, an open MT5 terminal);
+  - **Start again** (`POST /api/pricedata/start`, priceData's `ensure_runner`) when a queued request has had nothing
+    running it for 20 s;
+  - a failed step in red with the reason; the steps never run are marked;
+  - the status bar: **⬇ Adding SYM · step · N min** while anything is added (click: the card).
+
+  The expected times come from US100, priceData's first addition (2026-12-09): probe 14 s, checks 7 s, build 190 s,
+  second session 640 s, costs 53 s. US100's download took 26 min, but its terminal hung for 24 of them after the
+  download finished. priceData's dump now ends a hung terminal after 60 s, so about 3 min is expected.
+  ChartLab only reads priceData's files.
+
+### Changed
+
+- The add card no longer offers "Add to priceData" for a symbol priceData's job refuses; the refusal used to appear
+  only after the click, as small text.
+
 ## [0.18.0] - 2026-12-10
 
 Round 7, Phase 1 (`docs/ROUND7_PLAN.md`). Owner, 2026-12-10:

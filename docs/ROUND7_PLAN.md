@@ -152,6 +152,12 @@ Progress:
 - Phase 1 (v0.18.0): done 2026-12-10. `tests/test_round7.py` 11 tests; full suite 483 pass. Bench
   (`tests/bench_round7.py tf --live --burst 3`): 12 switches 14-197 ms, median 60 ms; data notes ~1 s later, off the
   switch's path; the notes check from disk 1-9 ms after a restart (computed 0.4-1.0 s); no stall in the run.
+- Phase 2 (v0.19.0): code and `tests/test_round7_phase2.py` (10) done 2026-12-10. Two departures from §3:
+  - the measure reads clicks from the chart element's pointer events, because lightweight-charts drops a click within
+    its double-click time;
+  - the staged-files list shows what the job has moved into its staging folder. During the download itself the
+    files sit in the terminal's own folder, which ChartLab does not read. The card shows the step's time against
+    the expected time instead.
 
 ## 5. Questions, with the defaults used ("plan and proceed")
 
