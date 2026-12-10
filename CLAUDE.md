@@ -57,6 +57,12 @@ with a sandbox CSP; `assets/workstation/pages.js` shows it in `<iframe sandbox>`
 desk's keys are off, a top-bar control shows Charts first, live charts skip painting and catch up on return. Proven by
 byte-identical desk files and a planted page with a same-origin control (`tests/test_round6_pages.py`).
 
+Round 7 (2026-12-10, `docs/ROUND7_PLAN.md`): owner's bugs and enhancements, "plan and proceed". v0.18.0: Candles /
+Line icons + a ▾ type menu; price scale and time zone moved into Settings (Linear and MYT the defaults); the side
+panel resizes; data notes asked 1 s after a chart settles (kept on disk); per-frame build locks; `timing.py` (request
+timings, a stall monitor that catches a thread holding Python's lock, `workspace/logs/slow.jsonl`). v0.19.0: the
+drawing style bar (`drawstyle.js`), the measure tool (`measure.js`), the add-to-priceData progress card.
+
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 
 ✅ **SWITCHED 2026-09-27** (priceData `todo.md` project #9; released as **v0.4.0**, pushed with tags). Tests 166 → 184

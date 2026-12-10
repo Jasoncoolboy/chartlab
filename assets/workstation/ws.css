@@ -59,8 +59,32 @@ input:focus,select:focus{outline:1px solid var(--acc)}
 .cell .legend .ind.off{opacity:.45}
 .cell .busy{position:absolute;right:70px;top:8px;z-index:5;color:var(--muted);font-size:11px}
 .cell .msg{position:absolute;inset:40% 10% auto;z-index:6;text-align:center;color:var(--down);pointer-events:none}
-#side{flex:0 0 260px;background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+#side{flex:0 0 260px;background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0;position:relative;min-width:0}
 #side.closed{flex-basis:28px}
+/* round 7: the panel's resize handle (its left edge) */
+#sideGrip{position:absolute;left:-4px;top:0;bottom:0;width:7px;cursor:col-resize;z-index:25;touch-action:none}
+#sideGrip::after{content:"";position:absolute;left:3px;top:0;bottom:0;width:1px;background:transparent;transition:background .1s}
+#sideGrip:hover::after,body.resizing #sideGrip::after{background:var(--acc);width:2px;left:2px}
+#side.closed #sideGrip{display:none}
+body.resizing,body.resizing *{cursor:col-resize!important;user-select:none!important}
+body.resizing #grid{pointer-events:none}
+/* round 7: chart types on the top bar (icons) and in its menu */
+#styleSeg button.tb.ic{display:inline-flex;align-items:center;justify-content:center;padding:2px 5px;height:26px}
+#styleSeg button.tb.ic svg{display:block}
+#styleSeg button.tb.more{padding:2px 3px;gap:1px}
+#styleSeg button.tb.more .dd{font-size:10px;color:var(--muted)}
+#styleSeg button.tb.more.on .dd{color:#fff}
+#pop .it.sty{gap:8px}
+#pop .it.sty svg{flex:0 0 auto}
+#pop .scalerow{display:flex;align-items:center;gap:4px;padding:4px 14px}
+#pop .scalerow .lb{flex:1 1 auto}
+#pop .scalerow button.tb{padding:1px 8px}
+/* round 7: the label while a chart loads its bars (centred; a page of older bars keeps the small corner text) */
+.cell .busy.center{right:auto;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9;background:var(--panel2);color:var(--text);
+  border:1px solid var(--border);border-radius:14px;padding:5px 14px 5px 30px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.35);pointer-events:none}
+.cell .busy.center::before{content:"";position:absolute;left:11px;top:50%;width:11px;height:11px;margin-top:-6.5px;border:2px solid var(--muted);
+  border-top-color:var(--acc);border-radius:50%;animation:clspin .7s linear infinite}
+@keyframes clspin{to{transform:rotate(360deg)}}
 #side.closed .sidebody,#side.closed .tab:not([data-side=close]){display:none}
 #side.closed .tabs{flex-direction:column}
 .tabs{display:flex;border-bottom:1px solid var(--border)}

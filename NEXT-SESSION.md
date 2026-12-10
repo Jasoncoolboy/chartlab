@@ -3,7 +3,36 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - COMPLETE (v0.15.0-v0.17.0)
+## START HERE: round 7 (2026-12-10): owner's bugs and enhancements - IN PROGRESS
+
+**Owner (2026-12-10 ~14:15), "plan and proceed"**:
+- the right pane cannot be resized;
+- timeframe switches are slow;
+- "Add to priceData" shows no progress;
+- there is no style popup on a selected rectangle;
+- Candles and Line become icons, with the other types in a dropdown;
+- Lin / Log / % and MYT / UTC move into Settings (Lin and MYT stay the default);
+- add a measure tool.
+
+Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no wait).
+- Found:
+  - switches not reproduced (10-417 ms in every setup, table in §2);
+  - your session overlapped the 13:49 scheduled refresh;
+  - the notes check costs 0.6-1.4 s per new timeframe;
+  - the MT5 calls of the in-process live layer may stall the server (instruments added).
+  - Add: priceData refuses most FTMO symbols; the card hid it.
+- [x] Phase 1 v0.18.0 `round7-phase1`: F1-F3 top bar / settings, B1 resize, B2 switch (notes off path, lock, instruments).
+  - tests `tests/test_round7.py` (11; planted stall caught, quiet control clean; notes asked only for the shown TF,
+    the delay-0 control asks for every TF); two older page tests moved to the ▾ menu / chart-menu scale; full suite
+    483 pass (754 s).
+  - bench `python tests/bench_round7.py tf [--live --burst 3 --layout 4 --sym XAUUSD]`: live stub, 12 switches
+    14-197 ms, median 60 ms; the notes arrive ~1 s after, off the switch's path; 0 stalls.
+- [ ] Phase 2 v0.19.0 `round7-phase2`: F4 drawing style bar, F5 measure tool, B3 add progress.
+- [ ] Pending from round 6: the first REAL live run on the push stream (needs the terminal; the instruments record it).
+- Bench: `tests/bench_round7.py tf` (was the scratch `bench_tf*.py`).
+- A priceData refresh was running at planning (lock pid 22648, step 4/4). Do not edit priceData modules while it runs.
+
+## Round 6 (2026-12-09, evening): alert pictures, push stream, page tabs - COMPLETE (v0.15.0-v0.17.0)
 
 Open: watch the first REAL live run on the push stream (the owner runs the FTMO terminal later). The priceData
 hand-over was seen after the PR #6 fix (below). v0.17.1: the saved-pages list shows names. Q9 is closed: a future plan,

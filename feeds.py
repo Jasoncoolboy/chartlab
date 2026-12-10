@@ -197,6 +197,7 @@ class PriceDataFeed:
         self._symbols, self._symbols_stamp = None, None
         self.live = live                              # a priceData LiveSync, or None (clean bars only)
         self._ext: dict = {}                          # (symbol, tf, pre_clean) -> ((base stamp, live stamp), frame)
+        self._klocks: dict = {}                       # build locks per frame (round 7): see ``_key_lock``
 
     @property
     def name(self) -> str:
@@ -302,6 +303,17 @@ class PriceDataFeed:
             paths += [self._path(symbol, t) for t in NATIVE[1:]]
         return tuple((str(p), p.stat().st_mtime_ns) for p in paths if p.exists())
 
+    def _key_lock(self, key) -> threading.Lock:
+        """The lock that builds ONE frame (round 7). ``self._lock`` only guards the dictionaries, so a frame being read
+        from parquet or extended with the live tail no longer holds up a request for another, already cached frame
+        (the push stream's quotes, another chart, the alert engine). Two requests for the same frame still build it
+        once: the second waits on this lock and then finds it cached."""
+        with self._lock:
+            lk = self._klocks.get(key)
+            if lk is None:
+                lk = self._klocks[key] = threading.Lock()
+            return lk
+
     def frame(self, symbol: str, tf: str, pre_clean: bool = False) -> _Frame:
         """The clean frame (cached), with the live layer's bars after it when the feed is live."""
         base = self._base_frame(symbol, tf, pre_clean)
@@ -315,6 +327,11 @@ class PriceDataFeed:
             hit = self._ext.get(key)
             if hit is not None and hit[0] == stamp:
                 return hit[1]
+        with self._key_lock(("ext",) + key):
+            with self._lock:                                # built by another thread while this one waited
+                hit = self._ext.get(key)
+                if hit is not None and hit[0] == stamp:
+                    return hit[1]
             after = sources.utc_to_ftmo_server(pd.DatetimeIndex([_ts(base.t[-1])]))[0]
             m1 = (self._m1_server_frame(symbol, False)
                   if (stamp[1] and is_built(tf) and timeframes.source(tf) == "M1") else None)
@@ -327,29 +344,37 @@ class PriceDataFeed:
                 ext.index = pd.DatetimeIndex(sources.ftmo_server_to_utc(ext.index), name=ext.index.name)
                 ext = ext[ext.index > _ts(base.t[-1])]
                 fr = base.extended(ext) if len(ext) else base
-            self._ext[key] = (stamp, fr)
+            with self._lock:
+                self._ext[key] = (stamp, fr)
             return fr
 
     def _base_frame(self, symbol: str, tf: str, pre_clean: bool = False) -> _Frame:
         symbol, tf = self._check(symbol, tf)
         key = (symbol, tf, bool(pre_clean))
+        stamp = self._stamp(symbol, tf)
         with self._lock:
-            stamp = self._stamp(symbol, tf)
             fr = self._frames.get(key)
             if fr is not None and fr.stamp == stamp:
                 self._frames.move_to_end(key)
                 return fr
+        with self._key_lock(("base",) + key):
+            with self._lock:                                # built by another thread while this one waited
+                fr = self._frames.get(key)
+                if fr is not None and fr.stamp == stamp:
+                    self._frames.move_to_end(key)
+                    return fr
             fr = self._disk_get(key, stamp)
             if fr is None:
                 df = self._load(symbol, tf, bool(pre_clean))
                 fr = _Frame(df, stamp)
                 self._disk_put(key, stamp, fr)
-            self._frames[key] = fr
-            self._frames.move_to_end(key)
-            total = sum(f.nbytes for f in self._frames.values())
-            while total > self.cache_bytes and len(self._frames) > 1:
-                _, old = self._frames.popitem(last=False)
-                total -= old.nbytes
+            with self._lock:
+                self._frames[key] = fr
+                self._frames.move_to_end(key)
+                total = sum(f.nbytes for f in self._frames.values())
+                while total > self.cache_bytes and len(self._frames) > 1:
+                    _, old = self._frames.popitem(last=False)
+                    total -= old.nbytes
             return fr
 
     def _load(self, symbol: str, tf: str, pre_clean: bool) -> pd.DataFrame:
@@ -378,16 +403,24 @@ class PriceDataFeed:
         showed two symbols on built timeframes)."""
         key = (symbol, pre_clean)
         stamp = self._stamp(symbol, "M1")
-        hit = self._m1.get(key)
-        if hit is not None and hit[0] == stamp:
-            self._m1.move_to_end(key)
-            return hit[1]
-        m1 = pricedata.load_frame(symbol, "M1", root=self.root, clock="server", pre_clean=pre_clean)
-        self._m1[key] = (stamp, m1)
-        self._m1.move_to_end(key)
-        while len(self._m1) > M1_KEEP:
-            self._m1.popitem(last=False)
-        return m1
+        with self._lock:
+            hit = self._m1.get(key)
+            if hit is not None and hit[0] == stamp:
+                self._m1.move_to_end(key)
+                return hit[1]
+        with self._key_lock(("m1",) + key):
+            with self._lock:
+                hit = self._m1.get(key)
+                if hit is not None and hit[0] == stamp:
+                    self._m1.move_to_end(key)
+                    return hit[1]
+            m1 = pricedata.load_frame(symbol, "M1", root=self.root, clock="server", pre_clean=pre_clean)
+            with self._lock:
+                self._m1[key] = (stamp, m1)
+                self._m1.move_to_end(key)
+                while len(self._m1) > M1_KEEP:
+                    self._m1.popitem(last=False)
+            return m1
 
     # ---------------------------------------------------------------- disk cache
     def _disk_path(self, key) -> Path:
@@ -571,6 +604,11 @@ class PriceDataFeed:
         fr = self._base_frame(symbol, tf, pre_clean)
         if fr.notes is not None and (fr.notes[0] or not check):
             return fr.notes[1]
+        key = (symbol, tf, bool(pre_clean))
+        got = self._notes_get(key, fr.stamp, check)          # round 7: the check (0.6-1.4 s) is kept on disk
+        if got is not None:
+            fr.notes = got
+            return got[1]
         notes = []
         if fr.pre_clean_until is not None and len(fr.t) and fr.t[0] < fr.pre_clean_until:
             notes.append({"level": "warn", "text": pricedata.pre_clean_text(symbol, _ts(fr.pre_clean_until))})
@@ -593,7 +631,51 @@ class PriceDataFeed:
             # page_notes adds priceData's own verdict (describe_verification) in front of the check's lines
             notes += pricedata.page_notes(symbol, [tf], status=status, check_lines=check_lines, checked=checked)
         fr.notes = (check, notes)
+        self._notes_put(key, fr.stamp, check, notes)
         return notes
+
+    # ---------------------------------------------------------------- data notes on disk (round 7)
+    def _notes_path(self, key) -> Path:
+        symbol, tf, pre = key
+        return self.cache_dir / f"{symbol}_{tf}_{'pre' if pre else 'clean'}.notes.json"
+
+    def _notes_key(self, key, stamp) -> list:
+        """What the notes were made from: the frame's files and the manifest (``_stamp_key``: priceData's verdict
+        lives in the manifest) and the M1 file the check compares with."""
+        out = self._stamp_key(stamp, key)
+        m1 = self._path(key[0], "M1")
+        try:
+            st = m1.stat()
+            out.append([str(m1), st.st_mtime_ns, st.st_size])
+        except FileNotFoundError:
+            out.append([str(m1), 0, 0])
+        return out
+
+    def _notes_get(self, key, stamp, check: bool):
+        """``(checked, notes)`` from the disk when they were made from exactly these files (and checked, when a check
+        is asked for), else None."""
+        if self.cache_dir is None:
+            return None
+        try:
+            doc = json.loads(self._notes_path(key).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if doc.get("key") != self._notes_key(key, stamp) or (check and not doc.get("check")):
+            return None
+        return (bool(doc.get("check")), list(doc.get("notes") or []))
+
+    def _notes_put(self, key, stamp, check: bool, notes: list) -> None:
+        if self.cache_dir is None:
+            return
+        p = self._notes_path(key)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"key": self._notes_key(key, stamp), "check": bool(check), "notes": notes}),
+                           encoding="utf-8")
+            tmp.replace(p)
+        except OSError:                                 # memory only, never an error
+            pass
 
     def costs(self, symbol: str, price=None) -> dict:
         """priceData's cost model for ``symbol`` and its all-in round-trip cost in pips at ``price``."""

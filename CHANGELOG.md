@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-10
+
+Round 7, Phase 1 (`docs/ROUND7_PLAN.md`). Owner, 2026-12-10:
+- "keep candle and line on top as an icon, keep other types in a dropdown";
+- "keep lin as default and no need show on top bar keep selection inside settings";
+- "time also keep selection in setting keep myt as default";
+- "cant resize the right pane";
+- "when changing time frame taking few seconds to reflect changes compared to prior was faster".
+
+### Changed
+
+- **Top bar:**
+  - Candles and Line are icon buttons;
+  - ▾ opens every chart type with its icon: Candles, Bars, Hollow candles, Heikin Ashi, Line, Area;
+  - while a chart shows a type from that menu, ▾ shows the type's icon, highlighted;
+  - Lin / Log / % and MYT / UTC are no longer on the top bar.
+- **⚙ Settings › Appearance:**
+  - **Time zone**: MYT (the default) or UTC;
+  - **Price scale**: Linear (the default), Logarithmic or Percent, for every chart of the window;
+  - the old "Price scale" (right or left) is now **Price scale side**;
+  - **Reset to defaults** also gives back Linear and MYT.
+- The chart's right-click menu has a **Price scale** row (Lin, Log, %).
+- **Data notes** are asked 1 s after a chart settles, and only for the symbol and timeframe it still shows. The
+  server's notes check (the whole frame against M1) costs 0.6-1.4 s of CPU the first time a timeframe is opened. Asked
+  at once, as before, it competed with the NEXT switch. The old notes are cleared at once.
+- The server keeps the notes check on disk next to the frame cache (`cache/frames/*.notes.json`). The cache key is the
+  same source-file stamp plus the M1 file the check compares with, so a refresh invalidates it. A restart finds it
+  again: EURUSD H4 took 956 ms computed and 9 ms from disk.
+- **The feed's locks:** a frame being read from parquet, or extended with the live tail, no longer holds up a request
+  for another frame that is already cached:
+  - the shared lock now only guards the caches;
+  - each frame is built under its own lock, so it is still built once.
+
+  Tested: a cached frame answered in under 0.2 s while another frame took a planted 1 s to build.
+- While a chart loads, a centred **"Loading XAUUSD H4…"** label with a spinner shows after 150 ms, so a fast switch
+  never flickers. A page of older bars keeps the small corner text.
+
+### Added
+
+- **The side panel resizes:**
+  - drag its left edge, from 200 px to 60 % of the window;
+  - a double-click gives back 260 px;
+  - the width is saved with the window's layout.
+- **Timing instruments** (`timing.py`), for the slow switches that could not be reproduced here:
+  - `/api/info` `timing`: per API path the count, median and maximum time;
+  - the requests running now;
+  - a **stall monitor**: a heartbeat thread that wakes every 100 ms. When it wakes more than 300 ms late, the whole
+    process stalled. It records how late, the requests running, and the line every other thread is on.
+  - slow requests (over 1 s) and stalls go to `workspace/logs/slow.jsonl`, rotated at 1 MB.
+  - The page keeps its last 20 chart loads in `WS.debug().switches`: request ms and total ms.
+
+### Measured (`docs/ROUND7_PLAN.md` §2)
+
+A timeframe switch, click to bars on the chart, headless Edge, on this PC:
+
+| setup | time |
+|---|---|
+| not live | 10-279 ms |
+| live (a stub live layer on the real priceData root, push stream on) | 10-371 ms |
+| the same with the live tails dropped every 3 s, 4 charts or XAUUSD | 9-417 ms |
+
+The owner's slow session overlapped the scheduled priceData refresh (13:49), which rewrote every data file. One cause
+needs the FTMO terminal to test: the in-process live layer's MT5 calls holding Python's lock while a freshly started
+terminal is slow. The stall monitor will show it on the next live run.
+
 ## [0.17.1] - 2026-12-09
 
 ### Fixed
