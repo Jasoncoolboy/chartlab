@@ -10,9 +10,23 @@ okay only". `workspace/logs/slow.jsonl` holds three lines, all in the first 11 s
 - a 5.7 s stall at 15:34:35-41, while the terminal was starting (the live layer attached at 15:34:42; its thread had
   just entered `attach`, so the snapshot does not name the holder);
 - `/api/notes` XAUUSD W1 1.9 s and `/api/live` XAUUSD M1 4.1 s, both inside or right after that stall.
-After that nothing over 1 s and no stall to the end. The stream's own counters (`/api/info` `stream`) live only in
-memory and the server was closed before they were read, so the push stream itself is NOT yet proven on a real run:
-read `/api/info` while it runs, or persist a session summary to `workspace/logs` (offered to the owner, not built).
+After that nothing over 1 s and no stall to the end. The stream's counters were not read (the server was closed).
+
+**Push stream PROVEN on a real run (2026-12-10, v0.19.1, the owner's second session from 16:27, read at ~16:35):**
+`/api/info` `stream`: 1 stream (the owner's window), 481 passes, wakeups `pass` 443 / `poll` 40 / `poke` 3, `hooked`
+true, 0 killed, no error; `/api/live` asked only twice in ~8 min (the page does not poll). A read-only 6 s sample of
+`/api/stream?charts=XAUUSD:M1:<last-180 s>` got `hello`, the 2 closed bars it lacked, then a `bars` message every
+second with the forming bar moving (3771.80 -> 3773.07). `slow` 0; one 2.4 s stall at 16:27:19, again while the
+launcher's freshly started terminal was being attached (same snapshot as 15:34: `pricedata-live` entering
+`terminal_processes` from `attach`). Two start-up stalls, both in the seconds the terminal starts; none in use.
+- The live layer said `integrity: warn`: its HTF check at 16:27:21 (GER40 M5, bins 10:05-10:20 server) ran a second
+  after the re-attach, before repair filled the 22 minutes the terminal was closed (16:05-16:27 local). At 16:28 the
+  10:05 minute was revised (USDCAD, GER40, `repair: true`); GER40 / USDCAD / XAUUSD live M1 09:55-10:35 have every
+  minute. priceData keeps `warn` for the rest of the run (set back to ok only at start).
+- `status` messages go every pass (its `server_now` changes each second), not only on a change: harmless (~300 bytes).
+- Optional, not built: a session summary in `workspace/logs` (the stream is proven, so less needed); a start-up stall
+  fix (attach only after the terminal has run a few seconds: priceData's live layer, or the launcher); priceData
+  re-checking HTF after repair and clearing `warn`.
 The owner's chart is on the % scale (cell `scale` 2, kept from before round 7); its base line was the "white line"
 (fixed in v0.19.1).
 
@@ -53,8 +67,7 @@ Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no
   - [x] full suite 494 pass (671 s); commit, PR, merge, tag v0.19.0, push.
   - Released: PR #22 merged, tag v0.19.0 pushed (2026-12-10). In FTMO's catalogue, priceData's job can add 24 of
     the 133 symbols priceData does not hold; the other 109 show ⊘ with priceData's reason.
-- [ ] Pending from round 6: the first REAL live run on the push stream. 2026-12-10 15:34 ran without a slow request after
-  the first 11 s, but the stream's counters were not read (above).
+- [x] Round 6's first REAL live run on the push stream: proven 2026-12-10 ~16:35 (above).
 - [x] v0.19.1: no base line on the % scale (the owner's "white line").
 - Bench: `tests/bench_round7.py tf` (was the scratch `bench_tf*.py`).
 - A priceData refresh was running at planning (lock pid 22648, step 4/4). Do not edit priceData modules while it runs.
@@ -122,7 +135,7 @@ see "Future plan" below (owner 2026-12-09: do not ask).
   - [x] full suite 464 pass (10 min 35 s); docs (README, CHANGELOG 0.16.0, ROUND6_PLAN §8, CLAUDE.md, AGENTS.md);
         `__version__` 0.16.0; PR, merge, tag v0.16.0, push.
   - Drafts written before the build: scratchpad `stream_draft.py`, `stream_draft.js`, `test_stream_draft.py`.
-  - [ ] **Watch the first REAL live run on the stream** (the FTMO terminal was closed at release, so it was proven on
+  - [x] **Watch the first REAL live run on the stream** - DONE 2026-12-10 (round 7 section, top). (It was proven on
         priceData's fake terminal and real LiveSync only): in the owner's window `WS.debug().live.stream` should show
         `ok: true`, `lagMedianMs` in tens of ms, no `fallbacks`; `/api/info` -> `stream.wakeups.pass` growing.
 - [x] Phase 3 page tabs (v0.17.0) - DONE 2026-12-09: `pages.py`, `/api/pages`, `/pages/<id>.html`,
