@@ -3,7 +3,12 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
-## START HERE: round 7 (2026-12-10): owner's bugs and enhancements - IN PROGRESS
+## START HERE: round 7 (2026-12-10): owner's bugs and enhancements - COMPLETE (v0.18.0, v0.19.0)
+
+**Next, when the owner has run ChartLab live again:** read `workspace/logs/slow.jsonl` and `/api/info` `timing`
+(per-path times, `stalls`) before touching switch speed again. A stall there names the line every thread was on (the
+live layer's MT5 calls are the suspect); nothing slow = the 2026-12-10 slowness was the overlapping 13:49 refresh.
+Also still open from round 6: the first real live run on the push stream.
 
 **Owner (2026-12-10 ~14:15), "plan and proceed"**:
 - the right pane cannot be resized;
@@ -28,7 +33,7 @@ Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no
   - bench `python tests/bench_round7.py tf [--live --burst 3 --layout 4 --sym XAUUSD]`: live stub, 12 switches
     14-197 ms, median 60 ms; the notes arrive ~1 s after, off the switch's path; 0 stalls.
   - Released: PR #21 merged, tag v0.18.0 pushed (2026-12-10).
-- [ ] Phase 2 v0.19.0 `round7-phase2`: F4 drawing style bar, F5 measure tool, B3 add progress.
+- [x] Phase 2 v0.19.0 `round7-phase2`: F4 drawing style bar, F5 measure tool, B3 add progress.
   - [x] code: `assets/workstation/drawstyle.js`, `measure.js`; `adding.py` (`check`, `cannot_add`, `progress`,
         `start`); server routes `/api/pricedata/check`, `/progress`, `/start`; `watch.js` card + `#stAdd` badge.
   - [x] tests `tests/test_round7_phase2.py` (11: add reading 5, page 6); `test_round5_add.py` updated (the refusal
@@ -40,6 +45,8 @@ Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no
   - The first full run (493, 1 failure): the style bar of a just-placed drawing took the next tool's click. Fixed (the bar is
     off while a tool is armed), with a test that fails without the fix.
   - [x] full suite 494 pass (671 s); commit, PR, merge, tag v0.19.0, push.
+  - Released: PR #22 merged, tag v0.19.0 pushed (2026-12-10). In FTMO's catalogue, priceData's job can add 24 of
+    the 133 symbols priceData does not hold; the other 109 show ⊘ with priceData's reason.
 - [ ] Pending from round 6: the first REAL live run on the push stream (needs the terminal; the instruments record it).
 - Bench: `tests/bench_round7.py tf` (was the scratch `bench_tf*.py`).
 - A priceData refresh was running at planning (lock pid 22648, step 4/4). Do not edit priceData modules while it runs.
