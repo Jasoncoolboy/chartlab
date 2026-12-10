@@ -99,5 +99,6 @@ Owner, 2026-12-10 ~16:50, after the push stream was proven on the real run:
 - [x] P2 ChartLab v0.20.0: tf stamp, line on / off + opacity, tests (5), looked at. Departures from the plan:
   * the drawing library has no copy / paste, so "a copy keeps its timeframe" was dropped;
   * the pixel test first read other tests' rectangles: drawings are per symbol, so each test now has its own symbol.
-- [x] P2 full suite (500; the one failure was the round 7 title check, updated), PR, merge, tag v0.20.0, push.
+- [x] P2 full suite (500; the one failure was the round 7 title check, updated), PR #26, merged, tag v0.20.0, pushed.
+- [ ] P3 answered to the owner (possible as a priceData generic class, options A / B); not built until the owner chooses.
 - [ ] Report; ask P3.
