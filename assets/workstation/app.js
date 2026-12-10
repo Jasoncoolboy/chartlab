@@ -442,7 +442,7 @@
     };
     setDrawLayer(this.dm);
     this.dm.on("change", function () {
-      if (!self.suppress) { self.pushUndo(); self.saveDrawings(); announceEditing(self.drawSym); }
+      if (!self.suppress) { self.stampNew(); self.pushUndo(); self.saveDrawings(); announceEditing(self.drawSym); }
       refreshObjects();
       if (DS) DS.changed(self);
     });
@@ -907,7 +907,27 @@
   Cell.prototype.importDrawings = function (list) {
     this.suppress++;
     try { this.dm.importJSON((list || []).map(function (d) { return shiftDrawing(d, OFF); })); } finally { this.suppress--; }
+    var known = this.knownIds = {};                  // loaded, undone or redone: not drawn now, never stamped
+    (list || []).forEach(function (d) { if (d && d.id) known[d.id] = 1; });
     refreshObjects();
+  };
+  /** Round 8 (owner 2026-12-10: "when i draw something make sure to add the timeframe it was drawn on"): a drawing the
+   *  owner has just placed gets `tf` (this chart's timeframe) and `at` (UTC epoch seconds), in the same change, so the
+   *  same undo step. A loaded drawing never does (one from before 0.20.0 says "not recorded"), nor one another window
+   *  drew (it arrives as an import with its own). The plugin keeps both fields through update, export and import. */
+  Cell.prototype.stampNew = function () {
+    var self = this, known = this.knownIds || (this.knownIds = {}), todo = [];
+    this.dm.drawings().forEach(function (d) {
+      if (known[d.id]) return;
+      known[d.id] = 1;
+      if (!d.tf) todo.push(d.id);
+    });
+    if (!todo.length) return;
+    var at = Math.floor(Date.now() / 1000);
+    this.suppress++;
+    try {
+      todo.forEach(function (id) { var g = self.dm.get(id); if (g) self.dm.update(Object.assign({}, g, { tf: self.cfg.tf, at: at })); });
+    } finally { this.suppress--; }
   };
   /** The drawings in this cell belong to `drawSym` (null while another symbol's are loading). */
   Cell.prototype.loadDrawings = function () {
@@ -1568,7 +1588,9 @@
     if (!list.length) { w.innerHTML = "<div class='row small muted'>No drawings on " + esc(c.cfg.symbol) + ". They are saved per symbol in workspace/drawings/" + esc(c.cfg.symbol) + ".json (UTC).</div>"; return; }
     w.innerHTML = list.map(function (d) {
       var t = d.points && d.points[0] ? C.fmtTime(d.points[0].time - OFF, OFF) : "";
-      return "<div class='ob' data-id='" + esc(d.id) + "'><span class='k'>" + esc(d.name || KIND_LABEL[d.kind] || d.kind) + " <span class='muted'>" + t + "</span></span>" +
+      var tfc = "<span class='tfc" + (d.tf ? "" : " none") + "' title='" + (d.tf ? "drawn on " + esc(d.tf) + (d.at ? " · " + esc(C.fmtTime(d.at, OFF)) : "") :
+        "timeframe not recorded (drawn before ChartLab 0.20.0)") + "'>" + esc(d.tf || "–") + "</span>";
+      return "<div class='ob' data-id='" + esc(d.id) + "'><span class='k'>" + esc(d.name || KIND_LABEL[d.kind] || d.kind) + " " + tfc + " <span class='muted'>" + t + "</span></span>" +
         "<a data-a='vis' title='Show / hide'>" + (d.hidden ? "○" : "●") + "</a><a data-a='lock' title='Lock'>" + (d.locked ? "🔒" : "🔓") +
         "</a><a data-a='del' title='Remove'>✕</a></div>";
     }).join("");
@@ -2653,6 +2675,7 @@
   function dsContext() {
     return { C: C, $: $, el: el, esc: esc, DR: DR, SYMS: SYMS, digitsOf: digitsOf, tfSec: tfSec, hexA: hexA,
       off: function () { return OFF; }, modal: modal, closeModal: closeModal, kindLabel: function (k) { return KIND_LABEL[k] || k; },
+      fmtTime: function (t) { return C.fmtTime(t, OFF); },
       drawStyles: function () { return DRAW_STYLES; },
       saveDrawStyles: function () {
         try { localStorage.setItem("chartlab.ws.drawStyles", JSON.stringify(DRAW_STYLES)); } catch (e) { /* private */ }

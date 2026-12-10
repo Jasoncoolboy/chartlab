@@ -3,6 +3,21 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
+## START HERE: round 8 (2026-12-10 evening) - IN PROGRESS. Plan and progress: `docs/ROUND8_PLAN.md`
+
+Owner: the timeframe a drawing was drawn on; line opacity and line on / off (fill only / line only); "Add to priceData"
+asks to add by hand (can it fetch from FTMO?); "yes fix 1 and 2" (the start-up freeze, the sticky live `warn`).
+- [x] P1 priceData live layer: priceData PR #11 merged (`9bbff9a`), its checkout updated, worktree removed. Attach only
+  to a terminal 20 s old (MetaTrader5's `initialize` held the GIL 2.4-5.7 s on a starting terminal); HTF checks only
+  on covered bins, rechecked after a revision; integrity recomputed. priceData tests 166 pass (+9).
+  - [ ] To SEE on the owner's next launch: `/api/info` `timing.stalls` count 0 at start; LIVE badge STARTING for
+    ~20 s, then LIVE; `integrity` ok after a terminal reopen.
+- [x] P2 ChartLab v0.20.0 on branch `round8-drawings`: `tf` / `at` on every drawing; line on / off + opacity;
+  `tests/test_round8.py` (5); looked at (scratchpad `shots/r8_*.png`).
+  - [x] full suite 500: 1 failure, the round 7 test that checked the old dialog title (now "Rectangle · drawn on H1 ·
+    settings"), updated; both page files rerun (17 OK). PR, merge, tag v0.20.0, push.
+- P3 the other 109 FTMO symbols: a priceData generic class, NOT built - the owner decides.
+
 ## START HERE: round 7 (2026-12-10): owner's bugs and enhancements - COMPLETE (v0.18.0, v0.19.0)
 
 **First live run after round 7 (owner, 2026-12-10 15:34 -> ~16:05, the launcher started the FTMO terminal):** "look

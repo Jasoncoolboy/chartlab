@@ -63,6 +63,13 @@ panel resizes; data notes asked 1 s after a chart settles (kept on disk); per-fr
 timings, a stall monitor that catches a thread holding Python's lock, `workspace/logs/slow.jsonl`). v0.19.0: the
 drawing style bar (`drawstyle.js`), the measure tool (`measure.js`), the add-to-priceData progress card.
 
+Round 8 (2026-12-10 evening, `docs/ROUND8_PLAN.md`): v0.20.0. A placed drawing carries `tf` / `at`
+(`Cell.stampNew`, in the same change; never on an import); the style bar has line opacity (rgba) and outline on / off
+(width 0: the plugin draws no stroke and still picks the shape by its edge). priceData PR #11: its live layer attaches
+only to a terminal 20 s old (MetaTrader5's `initialize` holds the GIL while a terminal starts: ChartLab's stall monitor
+caught 5.7 s and 2.4 s) and keeps `integrity` honest after a reopen. Each page test draws on its own symbol: drawings
+are per symbol across windows.
+
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 
 ✅ **SWITCHED 2026-09-27** (priceData `todo.md` project #9; released as **v0.4.0**, pushed with tags). Tests 166 → 184

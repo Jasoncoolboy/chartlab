@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-10
+
+Round 8 (`docs/ROUND8_PLAN.md`). Owner, 2026-12-10 evening: "when i draw something make sure to add the timeframe it
+was drawn on for reference purpose please. be able to transparent the line or turn it and keep fill or line only".
+
+### Added
+- **The timeframe a drawing was drawn on.**
+  * A drawing placed on a chart gets `tf` (that chart's timeframe) and `at` (UTC epoch seconds), in the same undo step,
+    saved with it in `workspace/drawings/<SYMBOL>.json`.
+  * It is shown as a chip at the start of the style bar (the tooltip has the date), in the Objects list, and in the
+    settings dialog's title.
+  * Drawings from before 0.20.0 say "timeframe not recorded"; loading, editing or undoing never invents one.
+- **Line opacity and line on / off.**
+  * The style bar's line button opens a pop-over with the colour, an opacity slider (the colour's alpha) and, for
+    shapes with a fill, "draw the outline" on / off. The width list also offers "No line (fill only)".
+  * With the fill on / off, a shape is line only, fill only or both, and each tool remembers it for new drawings.
+  * Turning the outline back on restores the width it had.
+  * A fill-only shape is still selected by a click on its edge.
+  * The settings dialog has the line opacity, and a width of 0 for shapes.
+- Tests: `tests/test_round8.py` (5). They cover:
+  * drawing by mouse, the stamp in one undo step, save and reload;
+  * the chip, the Objects list and the dialog title;
+  * a whole-drawing drag keeping the stamp;
+  * the older-drawing control;
+  * line off / opacity / back, remembered per tool;
+  * selection by the edge;
+  * a pixel probe: a full-opacity outline is seen, a 30 % one is blended and never pure, no line draws nothing.
+
+### Changed
+- priceData's live layer (priceData PR #11; ChartLab needs no change for it):
+  * It attaches to the FTMO terminal only once the terminal has run 20 s. MetaTrader5's `initialize` stopped the whole
+    ChartLab process for 2.4 to 5.7 s while a freshly started terminal got ready.
+  * Until then the LIVE badge says STARTING, and its tooltip shows when it will connect.
+  * Its `integrity` no longer stays `warn` for a whole run after a reopen.
+
 ## [0.19.1] - 2026-12-10
 
 ### Fixed

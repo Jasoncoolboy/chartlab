@@ -337,3 +337,10 @@ details.addlog summary{cursor:pointer;color:var(--muted);font-size:11px}
 details.addlog pre{margin-top:4px;max-height:140px;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:6px;font:11px/1.35 Consolas,monospace;white-space:pre-wrap}
 #stAdd{color:#8ab4ff;border-color:rgba(41,98,255,.5)}
 #pop .wlhits .cannot{cursor:help}
+
+/* round 8: the timeframe a drawing was drawn on (style bar chip, Objects list) */
+#dsBar .tfchip { font-size: 11px; font-weight: 600; padding: 1px 6px; margin: 0 4px 0 2px; border-radius: 3px;
+  background: rgba(41, 98, 255, .18); color: #9db5ff; cursor: default; white-space: nowrap; }
+#dsBar .tfchip.none, #sideObjects .tfc.none { background: transparent; color: var(--muted, #787b86); }
+#sideObjects .tfc { font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: rgba(41, 98, 255, .18);
+  color: #9db5ff; }
