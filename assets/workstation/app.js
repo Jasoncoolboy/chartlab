@@ -403,8 +403,10 @@
   };
   Cell.prototype.sym = function () { return this.cfg.symbol; };
   Cell.prototype.makeSeries = function () {
+    // baseLineVisible off (owner 2026-12-10: "a white line ... as i scroll it moves accordingly to the first price"):
+    // on the % and indexed scales lightweight-charts draws a line at the first visible bar's value (its 0 %) by default
     var st = this.cfg.style, k = S.look, o = { priceFormat: priceFormat(this.cfg.symbol), priceLineVisible: true,
-      lastValueVisible: true, priceScaleId: scaleId() };
+      lastValueVisible: true, priceScaleId: scaleId(), baseLineVisible: false };
     var saved = null;
     if (this.dm) { saved = this.exportDrawings(); this.dm.destroy(); this.dm = null; }
     if (this.ov) { this.ov.destroy(); this.ov = null; }
@@ -734,14 +736,15 @@
         var col = j === 0 ? (ind.color || PAL[k % PAL.length]) : PAL[(k + j + 2) % PAL.length], s;
         var fmt = def.digits != null ? { type: "price", precision: def.digits, minMove: Math.pow(10, -def.digits) } : priceFormat(self.cfg.symbol);
         if (o.histogram) {
-          s = ch.addSeries(L.HistogramSeries, { priceFormat: fmt, priceLineVisible: false, lastValueVisible: false, base: 0, priceScaleId: sid }, pi);
+          s = ch.addSeries(L.HistogramSeries, { priceFormat: fmt, priceLineVisible: false, lastValueVisible: false, base: 0, priceScaleId: sid,
+            baseLineVisible: false }, pi);
           var data = [];
           for (var i = 0; i < B.t.length; i++) if (o.values[i] !== null && o.values[i] !== undefined && isFinite(o.values[i])) data.push(self.histPoint(o, i));
           s.setData(data);
         } else {
           s = ch.addSeries(L.LineSeries, { color: col, lineWidth: own ? 1.5 : (ind.id === "EMA" || ind.id === "SMA" ? 2 : 1),
             lineStyle: o.dash ? 2 : 0, priceFormat: fmt, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false,
-            priceScaleId: sid }, pi);
+            priceScaleId: sid, baseLineVisible: false }, pi);
           s.setData(self.points(o.values));
         }
         if (j === 0 && own && def.levels) def.levels.forEach(function (lv) {

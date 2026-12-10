@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-10
+
+### Fixed
+- On the % (and indexed) price scale, a light line no longer crosses the chart at the first visible bar's price
+  (owner, 2026-12-10 evening: "a white line ... as i scroll it moves accordingly to the first price"). It was
+  lightweight-charts' base line (`baseLineVisible`, on by default), now off on the price series and every indicator
+  series. Linear and Log never drew it. Test: a pixel probe of the pane finds no such row, and the probe sees the line
+  (91 % of a row) when the library's default is put back (`tests/test_round7_phase2.py`).
+
 ## [0.19.0] - 2026-12-10
 
 Round 7, Phase 2 (`docs/ROUND7_PLAN.md`). Owner, 2026-12-10:

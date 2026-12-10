@@ -373,6 +373,50 @@ class Phase2PageTest(unittest.TestCase):
         self.assertEqual(self.drawing(self.add_rect())["style"]["width"], before["width"])
         self.no_errors()
 
+    # ---------------------------------------------------------------- the % scale's base line (owner, 2026-12-10 evening)
+    def light_rows(self):
+        """The largest share of one pane row in the base line's colour (#B2B5BE), over every row of the price pane."""
+        import base64
+        import io
+        from PIL import Image
+        g = self.b.eval("""(function(){var c=WS.cells()[0], r=c.chEl.getBoundingClientRect(), ch=c.chart;
+          var xl = ch.options().leftPriceScale.visible ? ch.priceScale('left').width() : 0;
+          return {left: r.left + xl, top: r.top, w: ch.timeScale().width(), h: ch.panes()[0].getHeight()};})()""")
+        self.b.mouse("mouseMoved", 5, 5)                       # no crosshair over the pane
+        time.sleep(0.4)
+        img = Image.open(io.BytesIO(base64.b64decode(self.b.call("Page.captureScreenshot", format="png")["data"]))).convert("RGB")
+        x0, x1 = int(g["left"]) + 4, int(g["left"] + g["w"]) - 4
+        best = 0.0
+        for y in range(int(g["top"]) + 2, int(g["top"] + g["h"]) - 2):
+            hits = sum(1 for x in range(x0, x1, 2) if all(abs(a - b) <= 30 for a, b in zip(img.getpixel((x, y)), (178, 181, 190))))
+            best = max(best, hits / len(range(x0, x1, 2)))
+        return best
+
+    def test_no_base_line_on_the_percent_scale(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("the pixel probe needs Pillow")
+        self.open_page("r7base", tf="M15", symbol="XAUUSD")
+        self.b.eval("WS.setScale(2)")
+        self.b.eval("WS.idle()", timeout=30)
+        self.assertEqual(self.b.eval("WS.cells()[0].series.priceScale().options().mode"), 2)
+        off = self.b.eval("""(function(){var c=WS.cells()[0], out=[c.series.options().baseLineVisible];
+          c.indSeries.forEach(function(o){ o.series.forEach(function(s){ out.push(s.options().baseLineVisible); }); });
+          return out;})()""")
+        self.assertGreaterEqual(len(off), 2, "the price series and at least one indicator line")
+        self.assertEqual(set(off), {False})
+        without = self.light_rows()
+        # control: the library's default draws it, a light line across the pane at the first visible bar's price
+        self.b.eval("WS.cells()[0].series.applyOptions({baseLineVisible: true})")
+        self.b.eval("WS.cells()[0].chart.timeScale().scrollToPosition(-3, false)")
+        withit = self.light_rows()
+        print(f"\n  base line: the lightest pane row {without:.0%} without, {withit:.0%} with the library's default")
+        self.assertGreater(withit, 0.6, "the probe sees the base line when it is drawn (else it tests nothing)")
+        self.assertLess(without, 0.2)
+        self.b.eval("WS.cells()[0].series.applyOptions({baseLineVisible: false}); WS.setScale(0)")
+        self.no_errors()
+
     # ---------------------------------------------------------------- F5
     def bar_xy(self, i, field):
         return self.b.eval(f"(function(){{var c=WS.cells()[0]; return [c.chart.timeScale().logicalToCoordinate({i}) + c.chEl.getBoundingClientRect().left,"
