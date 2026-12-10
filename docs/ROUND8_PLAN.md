@@ -100,5 +100,6 @@ Owner, 2026-12-10 ~16:50, after the push stream was proven on the real run:
   * the drawing library has no copy / paste, so "a copy keeps its timeframe" was dropped;
   * the pixel test first read other tests' rectangles: drawings are per symbol, so each test now has its own symbol.
 - [x] P2 full suite (500; the one failure was the round 7 title check, updated), PR #26, merged, tag v0.20.0, pushed.
-- [ ] P3 answered to the owner (possible as a priceData generic class, options A / B); not built until the owner chooses.
+- [x] P3 answered to the owner (possible as a priceData generic class, options A / B); the owner: "lets leave the symbols for now" (parked).
+- [x] P1 seen on the owner's launch (17:49): attached 21 s after the terminal started, 0 stalls, integrity ok.
 - [ ] Report; ask P3.
