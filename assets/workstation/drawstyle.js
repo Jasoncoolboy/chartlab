@@ -8,6 +8,12 @@
  * charts and windows. New drawings of a tool start with the last style chosen for it (Q2, as TradingView): the plugin's
  * `setDefaultStyleOverride`; ⚙ "Reset to default" forgets it. The style keys are the plugin's own (`color`, `width`,
  * `lineStyle`, `fillBackground`, `backgroundColor`, `transparency` 0-100, `textColor`, `fontSize`, ...).
+ *
+ * Round 8 (owner 2026-12-10: "be able to transparent the line or turn it and keep fill or line only"): the line
+ * pop-over has an opacity (the colour's alpha, rgba) and, for shapes with a fill, "draw the outline" on / off (off =
+ * width 0: the plugin draws no stroke and still selects the shape by its edge). With the fill on / off a shape is line
+ * only, fill only or both, and each tool remembers it. The bar starts with the timeframe the drawing was drawn on
+ * (`tf`, stamped by app.js; "–" for drawings older than 0.20.0).
  */
 (function () {
   "use strict";
@@ -24,7 +30,7 @@
 
   function install(X) {
     var $ = X.$, esc = X.esc, el = X.el;
-    var DS = { cell: null, id: null, pop: null };
+    var DS = { cell: null, id: null, pop: null, lastOn: {} };     // lastOn: id -> the width before "no line"
     var bar = el("div", "dsbar hide"); bar.id = "dsBar";
     document.body.appendChild(bar);
     var pop = el("div", "dspop hide"); pop.id = "dsPop";
@@ -66,6 +72,13 @@
       return "rgba(" + q.r + "," + q.g + "," + q.b + "," + p.a + ")";
     }
     function isColorKey(k, v) { return /color$/i.test(k) && typeof v === "string" && !!parseColor(v); }
+    /** `c` (any colour) at opacity `a` (0..1): hex when opaque, else rgba. */
+    function atAlpha(c, a) {
+      var q = parseColor(c); if (!q) return c;
+      a = Math.max(0, Math.min(1, +a));
+      return a >= 1 ? hex(c) : "rgba(" + q.r + "," + q.g + "," + q.b + "," + (Math.round(a * 100) / 100) + ")";
+    }
+    function alphaOf(c) { var p = parseColor(c); return p ? p.a : 1; }
 
     // ------------------------------------------------------------ the selected drawing
     function cur() {
@@ -76,6 +89,22 @@
     function hasFill(d) { var s = d.style || {}; return "backgroundColor" in s || "fillBackground" in s; }
     function hasText(d) { var s = d.style || {}; return "textColor" in s || typeof d.text === "string"; }
     function hasLine(d) { var s = d.style || {}; return "color" in s; }
+    /** A shape with a fill may drop its outline (fill only); a line drawing may not (it would vanish). */
+    function canDropLine(d) { return hasFill(d) && "width" in (d.style || {}); }
+    function lineOff(d) { return canDropLine(d) && +(d.style || {}).width === 0; }
+    /** The width to come back to when the outline is turned on again: the tool's remembered one, else its own. */
+    function onWidth(d) {
+      if (+DS.lastOn[d.id] > 0) return +DS.lastOn[d.id];
+      var mine = (styles()[d.kind] || {}).width;
+      if (+mine > 0) return +mine;
+      var f = X.DR && X.DR.factoryStyleFor ? (X.DR.factoryStyleFor(d.kind) || {}).width : null;
+      return +f > 0 ? +f : 1;
+    }
+    /** The timeframe chip: what the drawing was drawn on (round 8), else "–". */
+    function tfTitle(d) {
+      if (!d.tf) return "Timeframe not recorded (drawn before ChartLab 0.20.0)";
+      return "Drawn on " + d.tf + (d.at ? " · " + X.fmtTime(d.at) : "");
+    }
     /** Change the selected drawing's style (one drawing change: saved, undoable, synced) and remember it for its tool. */
     function apply(patch, top) {
       var c = DS.cell, d = cur(); if (!c || !d) return;
@@ -93,12 +122,14 @@
     function paint() {
       var d = cur();
       if (!d || d.hidden) { hide(); return; }
-      var s = d.style || {}, h = "<span class='grip' title='Drag to move this bar'>⋮⋮</span>";
-      if (hasLine(d)) h += swatch(s.color, "✎", "Line colour", "color");
+      var s = d.style || {}, h = "<span class='grip' title='Drag to move this bar'>⋮⋮</span>" +
+        "<span class='tfchip" + (d.tf ? "" : " none") + "' title='" + esc(tfTitle(d)) + "'>" + esc(d.tf || "–") + "</span>";
+      if (hasLine(d)) h += swatch(lineOff(d) ? "transparent" : s.color, "✎", "Line: colour, opacity" + (canDropLine(d) ? ", on / off" : ""), "color");
       if (hasFill(d)) h += swatch(s.fillBackground === false ? "transparent" : (s.backgroundColor || s.color), "◧",
         "Fill colour and opacity", "fill");
       if (hasText(d) && "textColor" in s) h += swatch(s.textColor, "T", "Text colour and size", "text");
-      if ("width" in s || hasLine(d)) h += "<button class='dsb' data-k='width' title='Line width'><span class='lw' style='height:" + Math.max(1, +s.width || 1) + "px'></span><span class='n'>" + (+s.width || 1) + "px</span></button>";
+      if ("width" in s || hasLine(d)) h += "<button class='dsb' data-k='width' title='Line width'>" + (lineOff(d) ? "<span class='n'>no line</span>" :
+        "<span class='lw' style='height:" + Math.max(1, +s.width || 1) + "px'></span><span class='n'>" + (+s.width || 1) + "px</span>") + "</button>";
       if ("lineStyle" in s || hasLine(d)) h += "<button class='dsb' data-k='lineStyle' title='Line style'><span class='ls " + esc(s.lineStyle || "solid") + "'></span></button>";
       h += "<span class='sep'></span>" +
         "<button class='dsb' data-k='lock' title='" + (d.locked ? "Unlock" : "Lock") + "'>" + (d.locked ? "🔒" : "🔓") + "</button>" +
@@ -114,12 +145,15 @@
     }
     function act(k, b) {
       var d = cur(); if (!d) return;
-      if (k === "color") colorPop(b, "Line colour", d.style.color, function (c) { apply({ color: withAlpha(c, d.style.color) }); });
+      if (k === "color") linePop(b);
       else if (k === "fill") fillPop(b);
       else if (k === "text") textPop(b);
       else if (k === "width") listPop(b, WIDTHS.map(function (w) {
-        return ["<span class='lw' style='height:" + w + "px'></span> " + w + " px", w === (+d.style.width || 1), function () { apply({ width: w }); }];
-      }));
+        return ["<span class='lw' style='height:" + w + "px'></span> " + w + " px", !lineOff(d) && w === (+d.style.width || 1), function () { apply({ width: w }); }];
+      }).concat(canDropLine(d) ? [["<span class='n'>No line (fill only)</span>", lineOff(d), function () {
+        if (+d.style.width > 0) DS.lastOn[d.id] = +d.style.width;
+        apply({ width: 0 });
+      }]] : []));
       else if (k === "lineStyle") listPop(b, LSTYLES.map(function (x) {
         return ["<span class='ls " + x[0] + "'></span> " + x[1], (d.style.lineStyle || "solid") === x[0], function () { apply({ lineStyle: x[0] }); }];
       }));
@@ -186,10 +220,24 @@
       Array.prototype.forEach.call(w.querySelectorAll(".pal .c"), function (a) { a.onclick = function () { fn(a.dataset.c); }; });
       var inp = w.querySelector(".custom input"); if (inp) inp.onchange = function () { fn(inp.value); };   // once, when picked
     }
-    function colorPop(anchor, title, color, fn) {
-      openPop(anchor, "<div class='hd'>" + esc(title) + "</div>" + paletteHtml(color), function (w) {
-        bindPalette(w, function (c) { fn(c); w.querySelectorAll(".pal .c").forEach(function (a) { a.classList.toggle("on", a.dataset.c.toLowerCase() === c.toLowerCase()); }); });
-      });
+    /** The line: on / off (shapes with a fill), colour, opacity. A colour or opacity picked turns the line on. */
+    function linePop(anchor) {
+      var d = cur(), s = d.style, op = Math.round(alphaOf(s.color) * 100), can = canDropLine(d), off = lineOff(d);
+      openPop(anchor, "<div class='hd'>Line</div>" +
+        (can ? "<label class='ck'><input type='checkbox' id='dsLineOn'" + (off ? "" : " checked") + "> draw the outline</label>" : "") +
+        paletteHtml(s.color) +
+        "<div class='op'>Opacity <input type='range' id='dsLop' min='0' max='100' value='" + op + "'> <span id='dsLopV'>" + op + "%</span></div>",
+        function (w) {
+          function on(p) { var x = cur(); if (lineOff(x)) p.width = onWidth(x); if ($("dsLineOn")) $("dsLineOn").checked = true; return p; }
+          bindPalette(w, function (c) { var x = cur(); apply(on({ color: atAlpha(c, alphaOf(x.style.color)) })); });
+          if ($("dsLineOn")) $("dsLineOn").onchange = function () {
+            var x = cur();
+            if (!$("dsLineOn").checked && +x.style.width > 0) DS.lastOn[x.id] = +x.style.width;
+            apply($("dsLineOn").checked ? { width: onWidth(x) } : { width: 0 });
+          };
+          $("dsLop").oninput = function () { $("dsLopV").textContent = $("dsLop").value + "%"; };
+          $("dsLop").onchange = function () { var x = cur(); apply(on({ color: atAlpha(x.style.color, +$("dsLop").value / 100) })); };
+        });
     }
     function fillPop(anchor) {
       var d = cur(), s = d.style, on = s.fillBackground !== false, op = 100 - (s.transparency == null ? 92 : +s.transparency);
@@ -229,14 +277,17 @@
       if (typeof d.text === "string") rows.push("<span>Text</span><textarea data-top='text' rows='3'>" + esc(d.text) + "</textarea>");
       Object.keys(s).forEach(function (k) {
         var v = s[k];
-        if (isColorKey(k, v)) rows.push("<span>" + esc(label(k)) + "</span><span><input type='color' data-k='" + k + "' value='" + hex(v) + "'></span>");
+        if (isColorKey(k, v) && k === "color") rows.push("<span>" + esc(label(k)) + "</span><span><input type='color' data-k='" + k + "' value='" + hex(v) + "'>" +
+          " opacity <input type='number' data-alpha='color' min='0' max='100' value='" + Math.round(alphaOf(v) * 100) + "' style='width:60px'> %</span>");
+        else if (isColorKey(k, v)) rows.push("<span>" + esc(label(k)) + "</span><span><input type='color' data-k='" + k + "' value='" + hex(v) + "'></span>");
         else if (k === "lineStyle") rows.push("<span>" + esc(label(k)) + "</span><select data-k='lineStyle'>" + LSTYLES.map(function (x) {
           return "<option value='" + x[0] + "'" + (v === x[0] ? " selected" : "") + ">" + x[1] + "</option>"; }).join("") + "</select>");
         else if (typeof v === "boolean") rows.push("<span>" + esc(label(k)) + "</span><label class='ck'><input type='checkbox' data-k='" + k + "'" + (v ? " checked" : "") + "> on</label>");
-        else if (typeof v === "number" && isFinite(v)) rows.push("<span>" + esc(label(k)) + "</span><input type='number' data-k='" + k + "' value='" + v + "' style='width:80px'" +
-          (k === "transparency" ? " min='0' max='100'" : k === "width" ? " min='1' max='10'" : "") + ">");
+        else if (typeof v === "number" && isFinite(v)) rows.push("<span>" + esc(label(k)) + "</span><span><input type='number' data-k='" + k + "' value='" + v + "' style='width:80px'" +
+          (k === "transparency" ? " min='0' max='100'" : k === "width" ? " min='" + (canDropLine(d) ? 0 : 1) + "' max='10'" : "") + ">" +
+          (k === "width" && canDropLine(d) ? " <span class='muted small'>0 = no line (fill only)</span>" : "") + "</span>");
       });
-      X.modal((X.kindLabel(d.kind) || d.kind) + " · settings",
+      X.modal((X.kindLabel(d.kind) || d.kind) + " · " + (d.tf ? "drawn on " + d.tf : "timeframe not recorded") + " · settings",
         "<div class='form dsform'>" + rows.join("") + "</div>" +
         "<p class='muted small'>Changes show at once. New " + esc(X.kindLabel(d.kind) || d.kind) + " drawings start with the style you apply here.</p>" +
         "<p><button class='tb on' id='dsOk'>Apply</button> <button class='tb' id='dsCancel'>Cancel</button> " +
@@ -247,7 +298,10 @@
         Array.prototype.forEach.call(body.querySelectorAll("[data-k]"), function (e) {
           var k = e.dataset.k;
           if (e.type === "checkbox") st[k] = e.checked;
-          else if (e.type === "color") st[k] = withAlpha(e.value, orig.style[k]);
+          else if (e.type === "color") {
+            var a = body.querySelector("[data-alpha='" + k + "']");
+            st[k] = a && isFinite(+a.value) && a.value !== "" ? atAlpha(e.value, +a.value / 100) : withAlpha(e.value, orig.style[k]);
+          }
           else if (e.type === "number") { var n = +e.value; if (isFinite(n)) st[k] = n; }
           else st[k] = e.value;
         });
@@ -258,7 +312,7 @@
         var r = read(); c.suppress++;
         try { c.dm.update(Object.assign({}, cur(), r.top, { style: r.style })); } finally { c.suppress--; }
       }
-      Array.prototype.forEach.call(body.querySelectorAll("[data-k],[data-top]"), function (e) { e.oninput = e.onchange = preview; });
+      Array.prototype.forEach.call(body.querySelectorAll("[data-k],[data-top],[data-alpha]"), function (e) { e.oninput = e.onchange = preview; });
       var done = false;
       function restore() { if (done) return; done = true; c.suppress++; try { c.dm.update(orig); } finally { c.suppress--; } }
       $("dsCancel").onclick = function () { restore(); X.closeModal(); paint(); };

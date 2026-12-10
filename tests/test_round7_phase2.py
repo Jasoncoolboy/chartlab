@@ -344,7 +344,8 @@ class Phase2PageTest(unittest.TestCase):
         before = self.drawing(did)["style"]
         undo0 = self.b.eval("WS.cells()[0].undo.length")
         self.b.eval("WS.cells()[0].chEl.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
-        self.assertIn("Rectangle · settings", self.b.eval("document.getElementById('mTitle').textContent"))
+        # round 8: the title also says the timeframe the drawing was drawn on
+        self.assertEqual(self.b.eval("document.getElementById('mTitle').textContent"), "Rectangle · drawn on H1 · settings")
         self.b.eval("var w=document.querySelector('#mBody input[data-k=width]'); w.value='5'; w.dispatchEvent(new Event('input'))")
         self.assertEqual(self.drawing(did)["style"]["width"], 5, "shown at once")
         self.assertEqual(self.b.eval("WS.cells()[0].undo.length"), undo0, "a preview is not a change")
