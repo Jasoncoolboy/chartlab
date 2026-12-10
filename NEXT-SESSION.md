@@ -10,14 +10,21 @@ asks to add by hand (can it fetch from FTMO?); "yes fix 1 and 2" (the start-up f
 - [x] P1 priceData live layer: priceData PR #11 merged (`9bbff9a`), its checkout updated, worktree removed. Attach only
   to a terminal 20 s old (MetaTrader5's `initialize` held the GIL 2.4-5.7 s on a starting terminal); HTF checks only
   on covered bins, rechecked after a revision; integrity recomputed. priceData tests 166 pass (+9).
-  - [ ] To SEE on the owner's next launch: `/api/info` `timing.stalls` count 0 at start; LIVE badge STARTING for
-    ~20 s, then LIVE; `integrity` ok after a terminal reopen.
+  - [x] SEEN on the owner's launch (2026-12-10 17:49, v0.20.0, the shortcut started the terminal; read at 17:51,
+    read-only):
+    * the terminal and ChartLab both started 17:49:24; the live layer attached at 17:49:45 (21 s later);
+    * `/api/info` `timing.stalls` count 0, `slow` 0, no request over 0.5 s (the first `/api/live` 214 ms,
+      `/api/bars` 131 ms); `slow.jsonl` has no line since 16:27;
+    * `integrity: ok`. The reopened terminal re-served 10:39 server, the minute it closed in at 16:39, for 5 symbols
+      (`revised`, `repair: true`), and no `htf_mismatch` this time;
+    * push stream: 1 stream, hooked, 0 killed.
 - [x] P2 ChartLab v0.20.0 on branch `round8-drawings`: `tf` / `at` on every drawing; line on / off + opacity;
   `tests/test_round8.py` (5); looked at (scratchpad `shots/r8_*.png`).
   - [x] full suite 500: 1 failure, the round 7 test that checked the old dialog title (now "Rectangle · drawn on H1 ·
     settings"), updated; both page files rerun (17 OK). PR #26 merged (`a8ea802`), tag v0.20.0 pushed.
 - [ ] P3 the other 109 FTMO symbols (asked: "Add to priceData" says to add by hand; can it fetch from FTMO?). Answered
-  2026-12-10: YES, possible, but in priceData, not ChartLab. NOT built - the owner decides. The job refuses them
+  2026-12-10: YES, possible, but in priceData, not ChartLab. **Owner, 2026-12-10 17:5x: "lets leave the symbols for
+  now"** - parked; do not build or raise it again unless the owner does. The job refuses them
   because its audit has no rules for those markets:
   - which they are: equities 60 (Equities I 47, II 13), crypto 29, non-US indices / oils 9 (Cash II CFD),
     agriculture 7, energies 2, UK100, DXY;
