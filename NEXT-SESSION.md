@@ -5,10 +5,16 @@ September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
 ## START HERE: round 7 (2026-12-10): owner's bugs and enhancements - COMPLETE (v0.18.0, v0.19.0)
 
-**Next, when the owner has run ChartLab live again:** read `workspace/logs/slow.jsonl` and `/api/info` `timing`
-(per-path times, `stalls`) before touching switch speed again. A stall there names the line every thread was on (the
-live layer's MT5 calls are the suspect); nothing slow = the 2026-12-10 slowness was the overlapping 13:49 refresh.
-Also still open from round 6: the first real live run on the push stream.
+**First live run after round 7 (owner, 2026-12-10 15:34 -> ~16:05, the launcher started the FTMO terminal):** "look
+okay only". `workspace/logs/slow.jsonl` holds three lines, all in the first 11 s:
+- a 5.7 s stall at 15:34:35-41, while the terminal was starting (the live layer attached at 15:34:42; its thread had
+  just entered `attach`, so the snapshot does not name the holder);
+- `/api/notes` XAUUSD W1 1.9 s and `/api/live` XAUUSD M1 4.1 s, both inside or right after that stall.
+After that nothing over 1 s and no stall to the end. The stream's own counters (`/api/info` `stream`) live only in
+memory and the server was closed before they were read, so the push stream itself is NOT yet proven on a real run:
+read `/api/info` while it runs, or persist a session summary to `workspace/logs` (offered to the owner, not built).
+The owner's chart is on the % scale (cell `scale` 2, kept from before round 7); its base line was the "white line"
+(fixed in v0.19.1).
 
 **Owner (2026-12-10 ~14:15), "plan and proceed"**:
 - the right pane cannot be resized;
@@ -47,7 +53,9 @@ Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no
   - [x] full suite 494 pass (671 s); commit, PR, merge, tag v0.19.0, push.
   - Released: PR #22 merged, tag v0.19.0 pushed (2026-12-10). In FTMO's catalogue, priceData's job can add 24 of
     the 133 symbols priceData does not hold; the other 109 show ⊘ with priceData's reason.
-- [ ] Pending from round 6: the first REAL live run on the push stream (needs the terminal; the instruments record it).
+- [ ] Pending from round 6: the first REAL live run on the push stream. 2026-12-10 15:34 ran without a slow request after
+  the first 11 s, but the stream's counters were not read (above).
+- [x] v0.19.1: no base line on the % scale (the owner's "white line").
 - Bench: `tests/bench_round7.py tf` (was the scratch `bench_tf*.py`).
 - A priceData refresh was running at planning (lock pid 22648, step 4/4). Do not edit priceData modules while it runs.
 
