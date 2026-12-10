@@ -27,7 +27,19 @@ Full words, findings, design: **`docs/ROUND7_PLAN.md`**. Defaults Q1-Q4 used (no
     483 pass (754 s).
   - bench `python tests/bench_round7.py tf [--live --burst 3 --layout 4 --sym XAUUSD]`: live stub, 12 switches
     14-197 ms, median 60 ms; the notes arrive ~1 s after, off the switch's path; 0 stalls.
+  - Released: PR #21 merged, tag v0.18.0 pushed (2026-12-10).
 - [ ] Phase 2 v0.19.0 `round7-phase2`: F4 drawing style bar, F5 measure tool, B3 add progress.
+  - [x] code: `assets/workstation/drawstyle.js`, `measure.js`; `adding.py` (`check`, `cannot_add`, `progress`,
+        `start`); server routes `/api/pricedata/check`, `/progress`, `/start`; `watch.js` card + `#stAdd` badge.
+  - [x] tests `tests/test_round7_phase2.py` (11: add reading 5, page 6); `test_round5_add.py` updated (the refusal
+        now shows before the click). Looked at: the measure, the add card (refused / downloading), the style bar
+        and its dialog.
+  - Found while testing: lightweight-charts drops a click within its double-click time, so the measure reads the
+    chart's own pointer events; `dm.add` returns the id; the setup drawings now use `DR.factoryStyleFor` (the
+    remembered style must not reach them).
+  - The first full run (493, 1 failure): the style bar of a just-placed drawing took the next tool's click. Fixed (the bar is
+    off while a tool is armed), with a test that fails without the fix.
+  - [x] full suite 494 pass (671 s); commit, PR, merge, tag v0.19.0, push.
 - [ ] Pending from round 6: the first REAL live run on the push stream (needs the terminal; the instruments record it).
 - Bench: `tests/bench_round7.py tf` (was the scratch `bench_tf*.py`).
 - A priceData refresh was running at planning (lock pid 22648, step 4/4). Do not edit priceData modules while it runs.

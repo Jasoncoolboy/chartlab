@@ -283,3 +283,57 @@ body.focus #tools,body.focus #side,body.focus #status{display:none!important}
 #setInfo{display:block;padding:4px 8px;line-height:1.45}#setInfo .warn{color:var(--warn)}
 .sumore{padding:8px;text-align:center;color:var(--muted);cursor:pointer;font-size:11px}.sumore:hover{color:var(--text)}
 .suhelp{display:inline-block;width:15px;height:15px;line-height:15px;text-align:center;border:1px solid var(--border);border-radius:50%;color:var(--muted);cursor:help;font-size:10px}
+/* round 7 Phase 2 */
+/* the drawing style bar (drawstyle.js) */
+#dsBar{position:fixed;z-index:45;display:flex;align-items:center;gap:2px;padding:3px 4px;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.45);user-select:none}
+#dsBar .grip{cursor:grab;color:var(--muted);padding:0 3px;font-size:11px;letter-spacing:-2px}
+#dsBar .sep{height:18px}
+#dsBar .dsb{display:inline-flex;align-items:center;gap:4px;height:26px;min-width:26px;padding:0 5px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--text);font:inherit;cursor:pointer}
+#dsBar .dsb:hover{background:var(--panel2)}
+#dsBar .dsb.del:hover{color:var(--down)}
+#dsBar .sw{flex-direction:column;gap:1px;justify-content:center}
+#dsBar .sw .ic{font-size:12px;line-height:12px}
+#dsBar .sw i{display:block;width:16px;height:3px;border-radius:1px;border:1px solid rgba(255,255,255,.15)}
+#dsBar .lw,#dsPop .lw{display:inline-block;width:18px;background:currentColor;border-radius:1px}
+#dsBar .n{font-size:10px;color:var(--muted)}
+#dsBar .ls,#dsPop .ls{display:inline-block;width:22px;height:0;border-top:2px solid currentColor}
+#dsBar .ls.dashed,#dsPop .ls.dashed{border-top-style:dashed}
+#dsBar .ls.dotted,#dsPop .ls.dotted{border-top-style:dotted}
+#dsPop{position:fixed;z-index:46;background:var(--panel);border:1px solid var(--border);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.5);padding:6px;min-width:120px}
+#dsPop .hd{font-size:10px;text-transform:uppercase;color:var(--muted);padding:0 2px 4px}
+#dsPop .pal{display:grid;grid-template-columns:repeat(10,18px);gap:3px}
+#dsPop .pal .c{width:18px;height:18px;border-radius:3px;cursor:pointer;border:1px solid rgba(255,255,255,.12)}
+#dsPop .pal .c:hover{transform:scale(1.15)}
+#dsPop .pal .c.on{outline:2px solid var(--acc);outline-offset:1px}
+#dsPop .custom,#dsPop .op{margin-top:6px;display:flex;align-items:center;gap:6px}
+#dsPop .custom input[type=color]{width:28px;height:20px;padding:0;border:0;background:none}
+#dsPop .op input[type=range]{flex:1 1 auto}
+#dsPop .ck{display:flex;align-items:center;gap:6px;padding:2px 0 6px}
+#dsPop .it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:4px;cursor:pointer;white-space:nowrap}
+#dsPop .it:hover{background:var(--panel2)}
+#dsPop .it.on{color:var(--acc)}
+#mBody .form.dsform{grid-template-columns:150px 1fr}
+#mBody .dsform textarea{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:4px;font:inherit;padding:4px}
+#mBody .dsform input[type=color]{width:40px;height:22px;padding:0 2px}
+/* the measure tool's ruler (measure.js) */
+#tools button[data-act=measure] svg{vertical-align:middle}
+/* adding a symbol to priceData: the card (watch.js) */
+.errbox{margin:8px 0;padding:8px 10px;border:1px solid rgba(239,83,80,.6);background:rgba(239,83,80,.12);color:#ff8a80;border-radius:5px}
+.errbox button.tb{margin-left:6px}
+.waitbox{margin:6px 0;padding:6px 10px;border:1px solid rgba(245,166,35,.5);background:rgba(245,166,35,.1);color:var(--warn);border-radius:5px}
+.addbar{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden;margin:8px 0 6px}
+.addbar i{display:block;height:100%;background:var(--acc);transition:width .4s}
+ol.addsteps{list-style:none;margin:4px 0 8px;padding:0}
+ol.addsteps li{display:grid;grid-template-columns:20px 1fr auto;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04)}
+ol.addsteps li .mk{text-align:center}
+ol.addsteps li .tm{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+ol.addsteps li.done .mk{color:var(--up)}
+ol.addsteps li.next,ol.addsteps li.skipped,ol.addsteps li.not_run{color:var(--muted)}
+ol.addsteps li.running{font-weight:600;color:#fff}
+ol.addsteps li.failed,ol.addsteps li.cancelled{color:var(--down)}
+ol.addsteps li .sw{grid-column:2 / 4;font-weight:400;font-size:11px;color:var(--muted)}
+ol.addsteps .spin{display:inline-block;width:11px;height:11px;border:2px solid rgba(41,98,255,.3);border-top-color:var(--acc);border-radius:50%;animation:clspin .8s linear infinite}
+details.addlog summary{cursor:pointer;color:var(--muted);font-size:11px}
+details.addlog pre{margin-top:4px;max-height:140px;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:6px;font:11px/1.35 Consolas,monospace;white-space:pre-wrap}
+#stAdd{color:#8ab4ff;border-color:rgba(41,98,255,.5)}
+#pop .wlhits .cannot{cursor:help}

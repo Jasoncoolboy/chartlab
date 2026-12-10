@@ -69,6 +69,12 @@ API (every time is UTC epoch seconds)::
     POST /api/pricedata/add         {symbol}         ask priceData to add a symbol (its own job does the work; the
                                                      reason when it cannot, e.g. an asset class without audit rules)
     POST /api/pricedata/cancel      {symbol}         cancel a request that has not started (queued / waiting)
+    GET  /api/pricedata/check?symbol=                can priceData's job add it? (priceData's ``check_request``,
+                                                     read-only: {ok, symbol, broker, class} or {ok: false, why})
+    GET  /api/pricedata/progress?symbol=             one request's steps (done / running / next, times, expected),
+                                                     the job's last log lines, staged files, why it waits, stalled
+    POST /api/pricedata/start                        start priceData's runner again for a request nothing runs
+                                                     (priceData's ``ensure_runner``; round 7)
 
 LIVE (``python run.py serve --live``, owner 2026-12-04): the server runs priceData's ``LiveSync`` (the one reader of
 the running FTMO terminal, ``price_data/live.py``), the feed splices its live layer onto every frame, the alert engine
@@ -531,6 +537,16 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 if path == "/api/pricedata/additions":
                     s = hooks["additions"].summary(fresh=True)
                     return self._json({**s, "busy": hooks["additions"].busy_text(s)})
+                if path in ("/api/pricedata/check", "/api/pricedata/progress"):
+                    sym = _str(q, "symbol", required=True)
+                    try:
+                        if path.endswith("/check"):
+                            return self._json(hooks["additions"].check(sym, catalog.read()))
+                        return self._json(hooks["additions"].progress(sym))
+                    except adding.Unavailable as exc:
+                        raise HttpError(501, str(exc)) from None
+                    except ValueError as exc:
+                        raise HttpError(404, str(exc)) from None
                 if path == "/api/live":
                     if liveset is not None:
                         liveset.touch(_str(q, "symbol", required=True))
@@ -545,7 +561,8 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     live_set = getattr(feed.live, "symbols", None) if feed.live is not None else None
                     return self._json(watchlists.catalog_view(catalog.read(), feed.symbols(), live_set,
                                                               brokers=pricedata.broker_names(feed.root),
-                                                              adding=hooks["additions"].states()))
+                                                              adding=hooks["additions"].states(),
+                                                              cannot_add=hooks["additions"].cannot_add()))
                 if path == "/api/quotes":
                     syms = [x for x in (_str(q, "symbols") or "").split(",") if x] or None
                     return self._json({"quotes": feed.quotes(syms), "live": feed.live is not None})
@@ -761,6 +778,13 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     if busy:                         # a priceData job needs the terminal closed (round 5 §4.1)
                         return self._json({"error": busy, "busy": True, "started": False}, 409)
                     return self._json(hooks["open_terminal"]())
+                if path == "/api/pricedata/start":
+                    adds = hooks["additions"]
+                    try:
+                        out = adds.start()
+                    except adding.Unavailable as exc:
+                        raise HttpError(501, str(exc)) from None
+                    return self._json({**out, "busy": adds.busy_text(adds.summary(fresh=True))})
                 if path in ("/api/pricedata/add", "/api/pricedata/cancel"):
                     if "application/json" not in (self.headers.get("Content-Type") or ""):
                         raise HttpError(415, "send JSON")

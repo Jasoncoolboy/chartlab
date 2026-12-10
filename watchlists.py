@@ -168,13 +168,15 @@ class WatchlistStore:
 
 
 def catalog_view(catalog: Optional[dict], held: List[dict], live_set: Optional[Iterable[str]] = None, *,
-                 brokers: Optional[dict] = None, adding: Optional[dict] = None) -> dict:
+                 brokers: Optional[dict] = None, adding: Optional[dict] = None, cannot_add=None) -> dict:
     """The page's symbol catalogue: one row per FTMO symbol (``catalog``: priceData's ``read_catalog``) plus every
     priceData symbol the catalogue lacks. Row: ``symbol`` (priceData's name when priceData holds it, else FTMO's),
     ``broker`` (FTMO's name), ``group`` / ``folder`` (FTMO's), ``desc``, ``digits``, ``held`` (priceData has its bars),
     ``offered`` (the terminal lists it; None = no catalogue yet), ``live`` (in the live set), ``adding`` (priceData's
-    latest request to add it: ``state``, ``label``, ``why``; round 5 Phase 5). ``brokers``: priceData name -> FTMO
-    name (priceData's registry), so a symbol added since the catalogue was written still maps to priceData's name."""
+    latest request to add it: ``state``, ``label``, ``why``; round 5 Phase 5), ``cannot_add`` (round 7: why
+    priceData's job cannot add a symbol it does not hold, else None; ``cannot_add`` = a function of FTMO's catalogue
+    row, ``adding.Additions.cannot_add``). ``brokers``: priceData name -> FTMO name (priceData's registry), so a symbol
+    added since the catalogue was written still maps to priceData's name."""
     live = set(live_set or ())
     have = {h["symbol"]: h for h in held}
     to_pd = {str(b).upper(): s for s, b in (brokers or {}).items() if s in have}
@@ -201,12 +203,13 @@ def catalog_view(catalog: Optional[dict], held: List[dict], live_set: Optional[I
         rows.append({"symbol": sym, "broker": r.get("name"), "group": r.get("group") or "Other",
                      "folder": r.get("folder") or "", "desc": r.get("description") or "",
                      "digits": r.get("digits"), "held": sym in have, "offered": True, "live": sym in live,
-                     "adding": req_of(sym, r.get("name"))})
+                     "adding": req_of(sym, r.get("name")),
+                     "cannot_add": cannot_add(r) if cannot_add is not None and sym not in have else None})
     for sym, h in have.items():
         if sym not in seen:
             rows.append({"symbol": sym, "broker": None, "group": guess_group(sym), "folder": "", "desc": "",
                          "digits": h.get("digits"), "held": True, "offered": False if catalog else None,
-                         "live": sym in live, "adding": req_of(sym, None)})
+                         "live": sym in live, "adding": req_of(sym, None), "cannot_add": None})
     order = {g: i for i, g in enumerate(("Forex", "Metals", "Indices", "Energies", "Crypto"))}
     rows.sort(key=lambda r: (order.get(r["group"], 9), r["group"].lower(), not r["held"], r["symbol"]))
     return {"symbols": rows, "catalog": {k: (catalog or {}).get(k) for k in ("written", "terminal", "count")}

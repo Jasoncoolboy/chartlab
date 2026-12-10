@@ -165,7 +165,7 @@
     if (cells.length) S.cells = cells.map(function (c) { return c.cfg; });
     var send = function (base) {
       var body = (base && base.windows) ? base : { windows: {} };
-      body.windows[WIN] = S; body.favTools = FAV.slice();
+      body.windows[WIN] = S; body.favTools = FAV.slice(); body.drawStyles = DRAW_STYLES;
       return put("/api/layout", body, keepalive).then(function () { LAYOUT_LAST = body; saveState("layout", "ok"); });
     };
     if (keepalive && !LAYOUT_LAST) return Promise.resolve();       // never overwrite other windows blind
@@ -343,6 +343,9 @@
     this.chart.subscribeClick(function (p) { self.onClick(p); });
     this.makeSeries();
     if (AL) AL.attach(this);
+    if (MS) MS.attach(this);                         // Shift+click, or the ruler then a click (round 7)
+    // a double-click on a selected drawing opens its settings (round 7; a text drawing keeps the plugin's text edit)
+    this.chEl.addEventListener("dblclick", function (e) { if (DS && DS.dblclick(self)) { e.preventDefault(); e.stopPropagation(); } });
   }
   /** Chart options from the look settings (theme, grid, crosshair, font, price-scale side). */
   function chartLook() {
@@ -439,8 +442,16 @@
     this.dm.on("change", function () {
       if (!self.suppress) { self.pushUndo(); self.saveDrawings(); announceEditing(self.drawSym); }
       refreshObjects();
+      if (DS) DS.changed(self);
     });
-    this.dm.on("tool", function (k) { if (activeCell() === self) paintTools(k); });
+    this.dm.on("tool", function (k) {
+      if (activeCell() === self) paintTools(k);
+      if (k && MS && MS.armed) MS.arm(false);
+      // the style bar is off while a tool places points: it floated over the chart and took the next click
+      if (DS) { if (k) DS.hide(); else DS.selection(self); }
+    });
+    this.dm.on("selection", function () { if (DS) DS.selection(self); });
+    this.dm.on("gestureEnd", function () { if (DS) DS.follow(self); });
     this.dm.on("textEdit", function (d, pt) { self.editText(d, pt); });
     // The setup overlay gets bar TIMES only: placement needs nothing else, and the plugin's own outcome walk on BID bars
     // (no spread, no costs) then finds no fill, so it draws no P&L or win / loss colour of its own.
@@ -551,6 +562,7 @@
     var q = at != null ? "&before=" + (at + 400 * sec) + "&limit=" + PAGE : "&limit=" + PAGE;
     var t0 = performance.now(), rec = { symbol: this.cfg.symbol, tf: this.cfg.tf, at: Date.now() };
     this.setBusy(true, "Loading " + this.cfg.symbol + " " + this.cfg.tf + "…"); this.msgEl.classList.add("hide");
+    if (MS) MS.onLoad(this);
     return api(this.url(q)).then(function (j) {
       rec.request_ms = Math.round(performance.now() - t0);
       if (ver !== self.ver) return;
@@ -643,6 +655,7 @@
     var n = this.B.t.length;
     if (r.from < EDGE && this.moreOld && !this.paging) this.page(-1, r);
     else if (!R && r.to > n - EDGE && this.moreNew && !this.paging) this.page(1, r);
+    if (DS) DS.follow(this);
     if (R) return;
     if (S.sync.time && !syncing && activeCell() === this) syncTime(this);
   };
@@ -831,6 +844,7 @@
     return { enabled: S.magnet !== "off", mode: S.magnet === "strong" ? "strong" : "weak" };
   };
   Cell.prototype.onCrosshair = function (p) {
+    if (MS) MS.onMove(this, p);
     if (!p || p.time === undefined || !p.point) {
       this.crossPrice = null; if (AL) AL.onCross(this, null);
       if (this.snapPt) { this.snapPt = null; this.overlay.redraw(); }
@@ -875,7 +889,7 @@
     try { cells.forEach(function (c) { if (c !== src && c.B.t.length) c.showRange(v.from, v.to); }); } finally { syncing--; }
   }
   Cell.prototype.onClick = function (p) {
-    if (R && R.picking && p && p.time !== undefined) { R.picking = false; $("rpPick").classList.remove("armed"); replayStart(p.time - OFF); }
+    if (R && R.picking && p && p.time !== undefined) { R.picking = false; $("rpPick").classList.remove("armed"); replayStart(p.time - OFF); return; }
   };
 
   // -------------------------------------------------------------- drawings (saved per symbol, in UTC)
@@ -1069,7 +1083,7 @@
       var end = Math.min(z.end, now);
       var col = z.color || (s.dir === "long" ? "#26a69a" : "#ef5350");
       self.ov.add({ kind: "rectangle", points: [{ time: self.snap(z.start) + OFF, price: z.high }, { time: self.snap(end) + sec + OFF, price: z.low }],
-        style: Object.assign(DR.defaultStyleFor("rectangle"), { color: col, backgroundColor: col, transparency: 80, fillBackground: true, width: 1 }),
+        style: Object.assign(DR.factoryStyleFor("rectangle"), { color: col, backgroundColor: col, transparency: 80, fillBackground: true, width: 1 }),
         text: z.label || "", name: z.label || "zone" });
     });
     if (s.entry_time <= now && s.stop != null) {
@@ -1080,7 +1094,7 @@
       var kind = s.dir === "long" ? "long-position" : "short-position";
       this.ov.add({ kind: kind,
         points: [{ time: this.snap(s.entry_time) + OFF, price: s.entry_price }, { time: this.snap(end) + OFF, price: s.entry_price }],
-        style: Object.assign(DR.defaultStyleFor(kind), { stopLevel: Math.abs(s.entry_price - s.stop), profitLevel: Math.abs(target - s.entry_price),
+        style: Object.assign(DR.factoryStyleFor(kind), { stopLevel: Math.abs(s.entry_price - s.stop), profitLevel: Math.abs(target - s.entry_price),
           showStats: true }) });
     }
     var mk = [];
@@ -1190,6 +1204,7 @@
             var yt = s.priceToCoordinate(g.high); if (yt !== null) { ctx.fillStyle = "#f5a623"; ctx.fillText("🔔 " + a.name, xr[0] + 6, yt - 4); }
           }
         });
+        if (MS) MS.draw(c, ctx, W, H);                     // the measure (round 7)
         if (c.snapPt) {                                    // the magnet's target while a tool is armed (B2)
           var sx = c.chart.timeScale().timeToCoordinate(c.snapPt.time + OFF), sy = s.priceToCoordinate(c.snapPt.price);
           if (sx !== null && sy !== null) {
@@ -1419,6 +1434,7 @@
   }
   function arm(kind) {
     var c = activeCell(); if (!c) return;
+    if (kind && MS && MS.armed) MS.arm(false);
     cells.forEach(function (x) { if (x !== c && x.dm.tool()) x.dm.setTool(null); });
     c.dm.setTool(kind); paintTools(kind);
   }
@@ -1434,6 +1450,9 @@
     });
     var fv = el("button", "", "★"); fv.dataset.act = "fav"; fv.title = "Favourite tools: show / hide the bar (right-click: the list; ★ in any tool menu adds one)";
     fv.onclick = function () { toggleShow("favbar"); }; fv.oncontextmenu = function (e) { e.preventDefault(); favMenu(fv); }; t.appendChild(fv);
+    var ms = el("button", "", "<svg viewBox='0 0 24 24' width='17' height='17' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linejoin='round'><path d='M3.5 16.5 16.5 3.5l4 4-13 13z'/><path d='M7 13l1.8 1.8M9.8 10.2l2.6 2.6M12.6 7.4l1.8 1.8M15.4 4.6l2.6 2.6'/></svg>"); ms.dataset.act = "measure";
+    ms.title = "Measure: click A, then B; a third click or Esc clears (or Shift+click the chart)";
+    ms.onclick = function () { if (MS) MS.arm(!MS.armed); }; t.appendChild(ms);
     t.appendChild(el("div", "gap"));
     [["magnet", "⊙", "Magnet"], ["keep", "↻", "Keep drawing (stay in the tool)"], ["hide", "◐", "Hide / show all drawings"],
      ["undo", "↶", "Undo (Ctrl+Z)"], ["redo", "↷", "Redo (Ctrl+Y)"], ["clear", "✗", "Remove every drawing on this symbol"]].forEach(function (a) {
@@ -1626,7 +1645,7 @@
     };
   }
   function modal(title, html) { $("mTitle").textContent = title; $("mBody").innerHTML = html; $("modal").classList.remove("hide"); }
-  function closeModal() { $("modal").classList.add("hide"); $("mBody").innerHTML = ""; }
+  function closeModal() { if (DS && DS.onModalClose) DS.onModalClose(); $("modal").classList.add("hide"); $("mBody").innerHTML = ""; }
 
   // ------------------------------------------------------------------ go to / export / layout / sync / windows
   function gotoDate() {
@@ -2228,6 +2247,8 @@
 
   // ------------------------------------------------------------------ alerts: assets/workstation/alerts.js (round 5 Phase 6)
   var AL = null;
+  var DS = null, MS = null;                 // the drawing style bar (drawstyle.js), the measure tool (measure.js); round 7
+  var DRAW_STYLES = {};                     // tool -> the style its new drawings start with (kept with the layout)
   function refreshAlerts() { return AL ? AL.refresh() : Promise.resolve(); }
   function alertDialog(pre) { if (AL) AL.dialog(pre); }
   function paintAlertLines(c) { if (AL) AL.paintLines(c); }
@@ -2486,6 +2507,8 @@
       if (WL && WL.onKey(e)) { e.preventDefault(); return; }
       if (SU && SU.onKey(e)) { e.preventDefault(); return; }
       if (DESK.onKey(e)) { e.preventDefault(); return; }
+      if (DS && DS.onKey(e)) { e.preventDefault(); return; }
+      if (MS && MS.onKey(e)) { e.preventDefault(); return; }
       if (k === "Escape") { hidePop(); closeModal(); if (c.dm.tool()) { c.dm.cancelPending(); c.dm.setTool(null); } else c.dm.select([]); paintTools(null); return; }
       if ((k === "Delete" || k === "Backspace") && c.dm.selection().length) { c.dm.selection().slice().forEach(function (id) { var d = c.dm.get(id); if (d && !d.locked) c.dm.remove(id); }); e.preventDefault(); return; }
       if (mod && (k === "z" || k === "Z")) { c.undoStep(!e.shiftKey); e.preventDefault(); return; }
@@ -2623,6 +2646,19 @@
     });
   }
 
+  /** What drawstyle.js and measure.js may use (round 7). */
+  function dsContext() {
+    return { C: C, $: $, el: el, esc: esc, DR: DR, SYMS: SYMS, digitsOf: digitsOf, tfSec: tfSec, hexA: hexA,
+      off: function () { return OFF; }, modal: modal, closeModal: closeModal, kindLabel: function (k) { return KIND_LABEL[k] || k; },
+      drawStyles: function () { return DRAW_STYLES; },
+      saveDrawStyles: function () {
+        try { localStorage.setItem("chartlab.ws.drawStyles", JSON.stringify(DRAW_STYLES)); } catch (e) { /* private */ }
+        scheduleSave();
+      },
+      disarmDrawing: function () { cells.forEach(function (x) { if (x.dm && x.dm.tool()) { x.dm.cancelPending(); x.dm.setTool(null); } }); paintTools(null); },
+      paintRuler: function (on) { var b = document.querySelector("#tools button[data-act=measure]"); if (b) b.classList.toggle("on", !!on); } };
+  }
+
   // ------------------------------------------------------------------ boot
   function boot() {
     if (!L || !DR || !C) { document.body.innerHTML = "<p style='padding:20px;color:#ef5350'>A library failed to load (assets/workstation/lib).</p>"; return; }
@@ -2642,6 +2678,11 @@
       var fav = r[2].layout && r[2].layout.favTools;
       if (!Array.isArray(fav)) { try { fav = JSON.parse(localStorage.getItem("chartlab.ws.favTools") || "null"); } catch (e) { fav = null; } }
       if (Array.isArray(fav)) FAV = fav.filter(function (k) { return KIND_LABEL[k]; });
+      var dst = r[2].layout && r[2].layout.drawStyles;
+      if (!dst || typeof dst !== "object") { try { dst = JSON.parse(localStorage.getItem("chartlab.ws.drawStyles") || "null"); } catch (e) { dst = null; } }
+      DRAW_STYLES = dst && typeof dst === "object" && !Array.isArray(dst) ? dst : {};
+      DS = window.ChartLabDrawStyle ? window.ChartLabDrawStyle.install(dsContext()) : null;
+      MS = window.ChartLabMeasure ? window.ChartLabMeasure.install(dsContext()) : null;
       if (saved && saved.cells && saved.cells.length) {
         var d0 = defaults();                                         // settings added later keep their defaults
         S = Object.assign(d0, saved, { sync: Object.assign(d0.sync, saved.sync || {}), look: Object.assign(lookDefaults(), saved.look || {}),
@@ -2725,6 +2766,7 @@
     pages: function () { return PG; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
     notesDelay: function (ms) { if (ms != null) NOTES_DELAY = +ms; return NOTES_DELAY; },
+    drawStyle: function () { return DS; }, measure: function () { return MS; }, drawStyles: function () { return DRAW_STYLES; },
     setStyle: setStyle, setScale: setScaleAll, settingsModal: settingsModal, chartMenuAt: function (x, y) {
       var c = activeCell(), r = c.chEl.getBoundingClientRect(); chartMenu(c, { clientX: r.left + x, clientY: r.top + y, preventDefault: function () {} });
     },
