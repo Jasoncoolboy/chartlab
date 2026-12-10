@@ -32,6 +32,21 @@
     ["countdown", "Countdown to the bar's close (live)"]];
   var PAL = ["#2962ff", "#f7a21b", "#e91e63", "#00bcd4", "#9c27b0", "#8bc34a", "#ff5722", "#795548"];
   var STYLES = ["candles", "bars", "hollow", "heikin", "line", "area"];
+  /** Chart types (round 7, owner 2026-12-10: "keep candle and line on top as an icon, keep other types in a dropdown"). */
+  var SVG = function (body) { return "<svg viewBox='0 0 18 18' width='18' height='18' aria-hidden='true'>" + body + "</svg>"; };
+  var STYLE_INFO = {
+    candles: { label: "Candles", icon: SVG("<path d='M5 2v3M5 13v3M13 3v3M13 12v3' stroke='currentColor' stroke-width='1.2'/>" +
+      "<rect x='3' y='5' width='4' height='8' rx='.6' fill='currentColor'/><rect x='11.1' y='6' width='3.8' height='6' rx='.6' fill='none' stroke='currentColor' stroke-width='1.2'/>") },
+    line: { label: "Line (closes only)", icon: SVG("<polyline points='2,13 6,8 10,11 16,4' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/>") },
+    bars: { label: "Bars (OHLC)", icon: SVG("<path d='M5 3v12M2.5 6H5M5 12h2.5M13 4v11M10.5 7H13M13 13h2.5' stroke='currentColor' stroke-width='1.4' fill='none'/>") },
+    hollow: { label: "Hollow candles", icon: SVG("<path d='M5 2v3M5 13v3M13 3v3M13 12v3' stroke='currentColor' stroke-width='1.2'/>" +
+      "<rect x='3.1' y='5' width='3.8' height='8' rx='.6' fill='none' stroke='currentColor' stroke-width='1.2'/><rect x='11.1' y='6' width='3.8' height='6' rx='.6' fill='none' stroke='currentColor' stroke-width='1.2'/>") },
+    heikin: { label: "Heikin Ashi", icon: SVG("<path d='M4 3v12M9 2v13M14 4v9' stroke='currentColor' stroke-width='1.1' opacity='.7'/>" +
+      "<rect x='2.5' y='6' width='3' height='6' fill='currentColor'/><rect x='7.5' y='4' width='3' height='7' fill='currentColor'/><rect x='12.5' y='6' width='3' height='5' fill='currentColor'/>") },
+    area: { label: "Area", icon: SVG("<path d='M2 14L6 8l4 3 6-7v12H2z' fill='currentColor' opacity='.3'/><polyline points='2,14 6,8 10,11 16,4' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linejoin='round'/>") }
+  };
+  var STYLE_TOP = ["candles", "line"];                     // the icons on the top bar; the others are in its ▾ menu
+  var SCALE_LABEL = ["Linear", "Logarithmic", "Percent"];
   var LAYOUTS = {
     "1": { cols: "1fr", rows: "1fr", n: 1, label: "1 chart" },
     "2": { cols: "1fr 1fr", rows: "1fr", n: 2, label: "2 side by side" },
@@ -493,7 +508,40 @@
     if (lr) this.chart.timeScale().setVisibleLogicalRange(lr);
     this.legendBar(null);
   };
-  Cell.prototype.setBusy = function (on) { this.busy += on ? 1 : -1; this.busyEl.classList.toggle("hide", this.busy <= 0); };
+  /** Busy while bars load. `what`: the text of a whole load ("Loading XAUUSD H4…", centred, round 7) or "" for a page
+   *  of older / newer bars (the small corner text). Shown only past 150 ms, so a fast switch never flickers. */
+  Cell.prototype.setBusy = function (on, what) {
+    var self = this;
+    this.busy += on ? 1 : -1;
+    if (on && what !== undefined) this.busyWhat = what;
+    if (this.busy <= 0) {
+      this.busy = 0; clearTimeout(this.busyT); this.busyT = null; this.busyWhat = "";
+      this.busyEl.classList.add("hide"); return;
+    }
+    var paint = function () {
+      var w = self.busyWhat || "";
+      self.busyEl.textContent = w || "loading…"; self.busyEl.classList.toggle("center", !!w); self.busyEl.classList.remove("hide");
+    };
+    if (!this.busyEl.classList.contains("hide")) paint();
+    else if (!this.busyT) this.busyT = setTimeout(function () { self.busyT = null; if (self.busy > 0) paint(); }, 150);
+  };
+  /** The data notes, asked 1 s after the chart settles, and only while it still shows the same symbol and timeframe
+   *  (round 7: the server's notes check costs 0.6-1.4 s of CPU the first time a timeframe is opened, and asked at
+   *  once it competed with the NEXT switch). The old chart's notes are dropped at once: they no longer apply. */
+  var NOTES_DELAY = 1000;
+  Cell.prototype.notesSoon = function () {
+    var self = this, sym = this.cfg.symbol, tf = this.cfg.tf;
+    clearTimeout(this.notesT);
+    if (this.notesKey !== sym + " " + tf) { this.notes = []; this.notesKey = null; if (this === activeCell()) paintStatus(); }
+    this.notesT = setTimeout(function () {
+      self.notesT = null;
+      if (self.cfg.symbol !== sym || self.cfg.tf !== tf) return;          // switched again meanwhile: its own timer runs
+      if (self.busy > 0 || self.paging) { self.notesSoon(); return; }
+      self.fetchNotes();
+    }, NOTES_DELAY);
+  };
+  var SWITCHES = [];                                       // the last 20 chart loads, for WS.debug() (round 7)
+  var NOTES_ASKED = [];                                    // "SYM TF" of each notes request (tests: never a stale one)
   Cell.prototype.url = function (extra) {
     return "/api/bars?symbol=" + encodeURIComponent(this.cfg.symbol) + "&tf=" + this.cfg.tf + (S.preClean ? "&pre_clean=1" : "") + "&fmt=bin" + extra;
   };
@@ -501,8 +549,10 @@
   Cell.prototype.load = function (at, view) {
     var self = this, sec = tfSec(this.cfg.tf), ver = (this.ver = (this.ver || 0) + 1);
     var q = at != null ? "&before=" + (at + 400 * sec) + "&limit=" + PAGE : "&limit=" + PAGE;
-    this.setBusy(true); this.msgEl.classList.add("hide");
+    var t0 = performance.now(), rec = { symbol: this.cfg.symbol, tf: this.cfg.tf, at: Date.now() };
+    this.setBusy(true, "Loading " + this.cfg.symbol + " " + this.cfg.tf + "…"); this.msgEl.classList.add("hide");
     return api(this.url(q)).then(function (j) {
+      rec.request_ms = Math.round(performance.now() - t0);
       if (ver !== self.ver) return;
       self.B = { t: j.t, o: j.o, h: j.h, l: j.l, c: j.c, v: j.v }; self.liveForm = null; self.liveRev = j.rev != null ? j.rev : null;
       self.moreOld = j.more; self.moreNew = !!j.newer; self.preUntil = j.pre_clean_until; self.built = j.built; self.src = j.source || "M1";
@@ -517,8 +567,10 @@
       if (view) self.showRange(view.from, view.to);
       else if (at != null) self.showRange(at - 80 * sec, at + 60 * sec);
       else self.showLatest();
-      self.fetchNotes();
+      self.notesSoon();
       paintHeader();
+      rec.total_ms = Math.round(performance.now() - t0); rec.bars = j.t.length;
+      SWITCHES.push(rec); if (SWITCHES.length > 20) SWITCHES.shift();
     }).catch(function (e) {
       self.msgEl.textContent = e.message; self.msgEl.classList.remove("hide");
     }).then(function () { self.setBusy(false); });
@@ -601,7 +653,7 @@
     if (!B.t.length) return Promise.resolve();
     if (this.paging) return this.pagingP.then(function () { return self.page(dir, r, size); });
     var lim = size || Math.min(PAGE_MAX, Math.max(PAGE, Math.round(r ? (r.to - r.from) * 1.5 : PAGE)));
-    this.paging = true; this.setBusy(true);
+    this.paging = true; this.setBusy(true, this.busy > 0 ? undefined : "");
     var q = dir < 0 ? "&before=" + B.t[0] + "&limit=" + lim : "&after=" + (B.t[B.t.length - 1] + 1) + "&limit=" + lim;
     return (this.pagingP = api(this.url(q)).then(function (j) {
       if (ver !== self.ver || !j.t.length) { if (dir < 0) self.moreOld = false; else self.moreNew = false; return; }
@@ -638,8 +690,9 @@
   };
   Cell.prototype.fetchNotes = function () {
     var self = this, sym = this.cfg.symbol, tf = this.cfg.tf;
+    NOTES_ASKED.push(sym + " " + tf); if (NOTES_ASKED.length > 40) NOTES_ASKED.shift();
     api("/api/notes?symbol=" + sym + "&tf=" + tf + (S.preClean ? "&pre_clean=1" : "")).then(function (j) {
-      if (self.cfg.symbol === sym && self.cfg.tf === tf) { self.notes = j.notes || []; paintStatus(); }
+      if (self.cfg.symbol === sym && self.cfg.tf === tf) { self.notes = j.notes || []; self.notesKey = sym + " " + tf; paintStatus(); }
     }).catch(function () { /* the badge stays empty */ });
   };
 
@@ -1302,7 +1355,7 @@
     var c = activeCell(); if (!c) return;
     if (document.activeElement !== $("symIn")) $("symIn").value = c.cfg.symbol;
     DESK.paintTfBar(c);
-    seg("styleSeg", "style", c.cfg.style); seg("scaleSeg", "scale", String(c.cfg.scale || 0)); seg("tzSeg", "tz", S.tz);
+    seg("styleSeg", "style", c.cfg.style); paintStyleMore(c.cfg.style);
     paintStatus();
     var wl = document.querySelectorAll(".wl");
     for (var i = 0; i < wl.length; i++) wl[i].classList.toggle("cur", wl[i].dataset.s === c.cfg.symbol);
@@ -1310,6 +1363,36 @@
   function seg(id, key, val) {
     var b = $(id).querySelectorAll("button");
     for (var i = 0; i < b.length; i++) b[i].classList.toggle("on", b[i].dataset[key] === val);
+  }
+  /** The ▾ button: the chart type's icon when the chart shows one of the menu's types (highlighted), else only ▾. */
+  function paintStyleMore(st) {
+    var b = $("styleMore"); if (!b) return;
+    var inMenu = STYLE_TOP.indexOf(st) < 0 && STYLE_INFO[st];
+    b.innerHTML = (inMenu ? STYLE_INFO[st].icon : "") + "<span class='dd'>▾</span>";
+    b.classList.toggle("on", !!inMenu);
+    b.title = inMenu ? STYLE_INFO[st].label + " (more chart types)" : "More chart types: bars, hollow candles, Heikin Ashi, area";
+  }
+  /** The chart type of the active chart (and, with Sync > Indicators & chart type, of every chart of the window). */
+  function setStyle(st) {
+    var c = activeCell(); if (!c || STYLES.indexOf(st) < 0) return;
+    if (c.cfg.style !== st) { c.cfg.style = st; c.makeSeries(); }
+    syncLook(c, "style"); paintHeader(); scheduleSave();
+  }
+  function styleMenu(btn) {
+    var r = btn.getBoundingClientRect(), cur = activeCell() ? activeCell().cfg.style : "";
+    popup(r.left, r.bottom + 4, STYLES.map(function (st) {
+      return { html: "<div class='it sty" + (st === cur ? " on" : "") + "' data-style='" + st + "'>" + STYLE_INFO[st].icon +
+        "<span class='lb'>" + esc(STYLE_INFO[st].label) + "</span></div>", bind: function (w) {
+          w.firstChild.onclick = function () { hidePop(); setStyle(st); };
+        } };
+    }), "Chart type");
+  }
+  /** The price scale (Linear / Logarithmic / Percent) of every chart of this window (round 7: in Settings and the
+   *  chart menu, no longer on the top bar; Linear by default). */
+  function setScaleAll(mode) {
+    mode = [0, 1, 2].indexOf(+mode) >= 0 ? +mode : 0;
+    cells.forEach(function (c) { c.cfg.scale = mode; c.series.priceScale().applyOptions({ mode: mode }); });
+    paintHeader(); scheduleSave();
   }
   function paintStatus() {
     var c = activeCell(); if (!c) return;
@@ -1403,10 +1486,39 @@
         paintSide(); scheduleSave();
       };
     });
+    bindSideGrip();
     paintSide();
   }
+  /** The panel's width (round 7, owner 2026-12-10: "cant resize the right pane"): drag its left edge, 200 px to 60 %
+   *  of the window; a double-click gives the default 260 px back. Saved with the window's layout. */
+  var SIDE_W = 260, SIDE_MIN = 200;
+  function sideMax() { return Math.max(SIDE_MIN, Math.round(innerWidth * 0.6)); }
+  function sideWidth() { var w = +S.sideW; return isFinite(w) && w > 0 ? Math.max(SIDE_MIN, Math.min(sideMax(), Math.round(w))) : SIDE_W; }
+  function bindSideGrip() {
+    var g = $("sideGrip"); if (!g) return;
+    g.onpointerdown = function (e) {
+      if (!S.sideOpen || e.button !== 0) return;
+      e.preventDefault();
+      try { g.setPointerCapture(e.pointerId); } catch (x) { /* old browser */ }
+      var right = $("side").getBoundingClientRect().right;
+      document.body.classList.add("resizing");
+      g.onpointermove = function (ev) {
+        S.sideW = Math.max(SIDE_MIN, Math.min(sideMax(), Math.round(right - ev.clientX)));
+        $("side").style.flexBasis = S.sideW + "px";
+      };
+      g.onpointerup = g.onpointercancel = function () {
+        g.onpointermove = g.onpointerup = g.onpointercancel = null;
+        document.body.classList.remove("resizing");
+        relayoutCharts(); scheduleSave();
+      };
+    };
+    g.ondblclick = function () { S.sideW = SIDE_W; paintSide(); relayoutCharts(); scheduleSave(); };
+  }
+  /** The charts size themselves (autoSize); the overlays drawn in their render pass follow at the next frame. */
+  function relayoutCharts() { setTimeout(function () { cells.forEach(function (c) { if (c.overlay) c.overlay.redraw(); }); }, 60); }
   function paintSide() {
     $("side").classList.toggle("closed", !S.sideOpen);
+    $("side").style.flexBasis = S.sideOpen ? sideWidth() + "px" : "";
     Array.prototype.forEach.call(document.querySelectorAll("#side .tab"), function (t) { t.classList.toggle("on", t.dataset.side === S.side); });
     $("sideWatch").classList.toggle("on", S.side === "watch"); $("sideSetups").classList.toggle("on", S.side === "setups");
     $("sideObjects").classList.toggle("on", S.side === "objects");
@@ -1724,7 +1836,7 @@
         c.setData(false); c.drawSetup(); c.showLatestReplay();
         c.loadLevels(); c.paintWatermark(); paintAlertLines(c); paintTradeLines(c);
         if (c.drawSym !== c.cfg.symbol) c.loadDrawings();
-        c.fetchNotes(); paintHeader();
+        c.notesSoon(); paintHeader();
       });
     }).catch(function (e) { toast("replay: " + e.message, true); }).then(function () { c.setBusy(false); });
   }
@@ -2176,6 +2288,12 @@
       "America/New_York", "America/Chicago", "UTC"];
     modal("Chart settings", "<div class='form'>" +
       "<b class='sh'>Appearance</b><span></span>" +
+      "<span>Time zone</span><span><select id='sTz'>" + Object.keys(C.TZ).map(function (z) {
+        return "<option value='" + z + "'" + (z === S.tz ? " selected" : "") + ">" + esc(z === "MYT" ? "MYT - Malaysia (UTC+8), the default" : z === "UTC" ? "UTC" : z) + "</option>";
+      }).join("") + "</select> <span class='muted small'>chart times (the data stays UTC)</span></span>" +
+      "<span>Price scale</span><span><select id='sScale'>" + SCALE_LABEL.map(function (l, i) {
+        return "<option value='" + i + "'" + (i === (+(activeCell() || { cfg: {} }).cfg.scale || 0) ? " selected" : "") + ">" + l + (i === 0 ? " (default)" : "") + "</option>";
+      }).join("") + "</select> <span class='muted small'>every chart of this window (also in the chart's right-click menu)</span></span>" +
       "<span>Theme</span><select id='sTheme'><option value='dark'>Dark</option><option value='light'>Light</option></select>" +
       "<span>Background</span><span><input id='sBg' type='color' value='" + (k.bg || theme().bg) + "'> <a class='lnk' id='sBgR'>theme default</a></span>" +
       "<span>Candles up / down</span><span><input id='sUp' type='color' value='" + k.up + "'> <input id='sDn' type='color' value='" + k.down + "'></span>" +
@@ -2183,7 +2301,7 @@
       "<input id='sGc' type='color' value='" + (k.gridColor || theme().grid) + "'> <a class='lnk' id='sGcR'>theme default</a></span>" +
       "<span>Crosshair</span><select id='sCross'><option value='3'>dashed</option><option value='1'>dotted</option><option value='0'>solid</option><option value='2'>long dashes</option></select>" +
       "<span>Font size</span><input id='sFont' type='number' min='9' max='16' value='" + (k.font || 11) + "' style='width:60px'>" +
-      "<span>Price scale</span><select id='sSide'><option value='right'>right</option><option value='left'>left</option></select>" +
+      "<span>Price scale side</span><select id='sSide'><option value='right'>right</option><option value='left'>left</option></select>" +
       "<b class='sh' id='sLayer'>Layer order and magnet</b><span class='muted small'>The crosshair always stays on top.</span>" +
       "<span>Drawings</span><select id='sDraw'><option value='back'>behind the price (candles in front)</option><option value='front'>in front of the price</option></select>" +
       "<span>Indicator lines</span><select id='sIndO'><option value='front'>in front of the price</option><option value='back'>behind the price</option></select>" +
@@ -2214,7 +2332,10 @@
     $("sGcR").onclick = function () { gcReset = true; $("sGc").value = THEMES[$("sTheme").value].grid; };
     $("sTheme").onchange = function () { if (!k.bg || bgReset) $("sBg").value = THEMES[$("sTheme").value].bg; if (!k.gridColor || gcReset) $("sGc").value = THEMES[$("sTheme").value].grid; bgReset = gcReset = true; };
     if (focus === "sessions") $("sSess").scrollIntoView();
-    $("sReset").onclick = function () { S.look = lookDefaults(); S.sessions = JSON.parse(JSON.stringify(C.SESSIONS)); S.levels = { D1: true, W1: true, MN: false }; S.barsCap = "auto"; afterSettings(); closeModal(); };
+    $("sReset").onclick = function () {
+      S.look = lookDefaults(); S.sessions = JSON.parse(JSON.stringify(C.SESSIONS)); S.levels = { D1: true, W1: true, MN: false }; S.barsCap = "auto";
+      afterSettings(); setScaleAll(0); setTZ("MYT"); closeModal();
+    };
     $("sOk").onclick = function () {
       var th = THEMES[$("sTheme").value];
       S.look = { theme: $("sTheme").value, up: $("sUp").value, down: $("sDn").value, bg: bgReset || $("sBg").value === th.bg ? "" : $("sBg").value,
@@ -2227,7 +2348,11 @@
       });
       S.levels = { D1: $("sLD").checked, W1: $("sLW").checked, MN: $("sLM").checked };
       S.barsCap = $("sCap").value;
-      afterSettings(); closeModal();
+      var tz = $("sTz").value, scale = +$("sScale").value;
+      afterSettings();
+      if (cells.some(function (c) { return (c.cfg.scale || 0) !== scale; })) setScaleAll(scale);
+      setTZ(tz);
+      closeModal();
     };
   }
   function afterSettings() {
@@ -2268,6 +2393,11 @@
       }
     }
     items.push({ label: "Reset view (latest bars)", run: function () { if (R) c.showLatestReplay(); else c.showLatest(); c.chart.priceScale(scaleId()).applyOptions({ autoScale: true }); } });
+    items.push({ cls: "scalerow", html: "<span class='lb'>Price scale</span>" + ["Lin", "Log", "%"].map(function (l, i) {
+      return "<button class='tb" + ((c.cfg.scale || 0) === i ? " on" : "") + "' data-scale='" + i + "' title='" + SCALE_LABEL[i] + " (every chart of this window)'>" + l + "</button>";
+    }).join(""), bind: function (w) {
+      Array.prototype.forEach.call(w.querySelectorAll("button[data-scale]"), function (b) { b.onclick = function () { hidePop(); setScaleAll(+b.dataset.scale); }; });
+    } });
     items.push({ label: (S.show.drawings ? "Hide" : "Show") + " drawings", run: function () { toggleShow("drawings"); } });
     items.push({ label: (S.show.indicators ? "Hide" : "Show") + " indicators", run: function () { toggleShow("indicators"); } });
     items.push({ label: (S.show.grid ? "Hide" : "Show") + " grid", run: function () { toggleShow("grid"); } });
@@ -2316,13 +2446,11 @@
   // ------------------------------------------------------------------ keys and wiring
   function bind() {
     $("tfMore").onclick = function () { DESK.tfMenu($("tfMore")); };
-    Array.prototype.forEach.call(document.querySelectorAll("#styleSeg button"), function (b) {
-      b.onclick = function () { var c = activeCell(); c.cfg.style = b.dataset.style; c.makeSeries(); syncLook(c, "style"); paintHeader(); scheduleSave(); };
+    Array.prototype.forEach.call(document.querySelectorAll("#styleSeg button[data-style]"), function (b) {
+      b.innerHTML = STYLE_INFO[b.dataset.style].icon;
+      b.onclick = function () { setStyle(b.dataset.style); };
     });
-    Array.prototype.forEach.call(document.querySelectorAll("#scaleSeg button"), function (b) {
-      b.onclick = function () { var c = activeCell(); c.cfg.scale = +b.dataset.scale; c.series.priceScale().applyOptions({ mode: c.cfg.scale }); syncLook(c, "scale"); paintHeader(); scheduleSave(); };
-    });
-    Array.prototype.forEach.call(document.querySelectorAll("#tzSeg button"), function (b) { b.onclick = function () { setTZ(b.dataset.tz); }; });
+    $("styleMore").onclick = function () { styleMenu($("styleMore")); };
     $("btnInd").onclick = indicatorsModal;
     $("btnLayout").onclick = function () { layoutMenu($("btnLayout")); };
     $("btnSync").onclick = function () { syncMenu($("btnSync")); };
@@ -2570,8 +2698,12 @@
             levels: (c.segs || []).map(function (g) { return { kind: g.kind, from: g.from, to: g.to, high: g.high, low: g.low, src: g.src }; }),
             alertLines: (c.alertLines || []).length, alertShapes: (c.alertShapes || []).map(function (a) { return a.id; }),
             tradeLines: (c.tradeLines || []).length, markers: c.markers ? c.markers.markers().length : 0, cap: capOf(), total: c.total,
-            conflict: !!c.conflict, rev: c.drawRev || null, maxed: S.max === c.index, watermark: !!c.wm };
+            conflict: !!c.conflict, rev: c.drawRev || null, maxed: S.max === c.index, watermark: !!c.wm,
+            busyText: c.busyEl.classList.contains("hide") ? null : c.busyEl.textContent, notesKey: c.notesKey || null };
         }), show: S.show, look: S.look, max: S.max,
+        switches: SWITCHES.slice(), notesAsked: NOTES_ASKED.slice(), sideW: S.sideOpen ? Math.round($("side").getBoundingClientRect().width) : 0,
+        top: { styles: Array.prototype.map.call($("styleSeg").querySelectorAll("button[data-style]"), function (b) { return b.dataset.style; }),
+          more: $("styleMore").classList.contains("on"), scaleSeg: !!$("scaleSeg"), tzSeg: !!$("tzSeg") },
         practice: PR ? { name: PR.name, at: PR.at, orders: practiceOrders(), stats: practiceStats() } : null,
         alerts: AL ? AL.debug().alerts : [], alertSeq: AL ? AL.debug().alertSeq : null, alertEvents: AL ? AL.debug().alertEvents : 0,
         alertUi: AL ? AL.debug() : null,
@@ -2592,6 +2724,10 @@
     stream: function () { return ST; },
     pages: function () { return PG; },
     retrySaves: function () { retryNow(); }, toggleFav: function (k) { return toggleFav(k); }, flushAll: function () { flushAll(false); },
+    notesDelay: function (ms) { if (ms != null) NOTES_DELAY = +ms; return NOTES_DELAY; },
+    setStyle: setStyle, setScale: setScaleAll, settingsModal: settingsModal, chartMenuAt: function (x, y) {
+      var c = activeCell(), r = c.chEl.getBoundingClientRect(); chartMenu(c, { clientX: r.left + x, clientY: r.top + y, preventDefault: function () {} });
+    },
     toggleShow: toggleShow, settings: function (look) { S.look = Object.assign(S.look, look || {}); afterSettings(); },
     sessions: function (on) { S.show.sessions = on; S.show.levels = on; cells.forEach(function (c) { c.loadLevels(); c.computeOverlay(); }); },
     screenshot: function () { var cv = screenshot(activeCell()); return { w: cv.width, h: cv.height }; },

@@ -284,13 +284,15 @@ class TestWorkstationPage(unittest.TestCase):
 
     def test_02_styles_scales_and_indicator_panes(self):
         self.open()
-        for st in ("bars", "hollow", "heikin", "line", "area", "candles"):
-            self.b.eval(f"document.querySelector('#styleSeg [data-style={st}]').click()")
+        for st in ("bars", "hollow", "heikin", "line", "area", "candles"):     # round 7: the ▾ menu holds every type
+            self.b.eval("document.getElementById('styleMore').click()")
+            self.b.eval(f"document.querySelector('#pop .it.sty[data-style={st}]').click()")
             self.b.pump(0.2)
             c = self.dbg()["cells"][0]
             self.assertEqual((c["style"], c["seriesBars"]), (st, c["bars"]), st)
         for mode in (1, 2, 0):
-            self.b.eval(f"document.querySelector('#scaleSeg [data-scale=\"{mode}\"]').click()")
+            self.b.eval("WS.chartMenuAt(300, 200)")                            # round 7: Settings and the chart menu
+            self.b.eval(f"document.querySelector('#pop .scalerow [data-scale=\"{mode}\"]').click()")
             self.assertEqual(self.b.eval("WS.cells()[0].series.priceScale().options().mode"), mode)
         self.b.eval("document.getElementById('btnInd').click()")
         self.b.eval("document.querySelector('#mBody button[data-id=RSI]').click()")
@@ -317,6 +319,8 @@ class TestWorkstationPage(unittest.TestCase):
         self.assertEqual(got["t"], fr.t[i:i + n].tolist())
         for k, arr in (("o", fr.o), ("h", fr.h), ("l", fr.l), ("c", fr.c)):
             self.assertEqual(got[k], arr[i:i + n].tolist(), k)
+        # round 7: the data notes are asked 1 s after the chart settles (off the switch's path)
+        self.b.wait("WS.debug().cells[0].notes && WS.debug().cells[0].notes.length > 0", timeout=20)
         notes = self.dbg()["cells"][0]["notes"]
         self.assertTrue(any("built" in x["text"].lower() for x in notes), notes)
         self.no_errors()

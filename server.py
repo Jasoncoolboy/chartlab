@@ -96,7 +96,7 @@ import numpy as np
 import pandas as pd
 
 from . import (__version__, adding, alerts, chart, feeds, pages, pictures, pricedata, setups, setups_io, sources,
-               stream, terminal, watchlists)
+               stream, terminal, timing, watchlists)
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "assets" / "workstation"
@@ -305,9 +305,11 @@ class RequestCount:
 def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store: alerts.AlertStore,
                  engine: alerts.AlertEngine, hooks=None, watch: "watchlists.WatchlistStore" = None,
                  liveset: "watchlists.LiveSetKeeper" = None, hub: "stream.LiveHub" = None,
-                 requests: RequestCount = None):
+                 requests: RequestCount = None, timings: "timing.Timings" = None,
+                 monitor: "timing.StallMonitor" = None):
     catalog = CatalogReader(feed.root)
     requests = requests or RequestCount()
+    timings = timings or timing.Timings()
     drawings_of = lambda sym: ws.drawings(sym)[0]                       # noqa: E731 - an alert on a drawing
     inbox = setups_io.Inbox(ws.path)                                    # the setups systems publish (Phase 7)
 
@@ -331,6 +333,13 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
 
         def log_message(self, fmt, *args):          # quiet: errors are logged in _fail
             pass
+
+        def handle_one_request(self):
+            """Each request's time (round 7, ``timing.py``): begun by the route once its path is known."""
+            try:
+                super().handle_one_request()
+            finally:
+                timings.end()
 
         # ------------------------------------------------------------ plumbing
         def _host_ok(self) -> bool:
@@ -440,6 +449,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
         def _stream(self, q):
             """``GET /api/stream``: Server-Sent Events until the page goes away, the hub drops the stream (the page
             stopped reading) or the server stops. No Content-Length: the connection closes with the stream."""
+            timings.forget()                             # open for minutes: not a request to time
             if feed.live is None or hub is None:
                 raise HttpError(409, "the stream needs live mode (python run.py serve --live)")
             if not self._origin_ok():
@@ -481,6 +491,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 url = urlsplit(self.path)
                 path, q = url.path, parse_qs(url.query)
                 requests.add(path)
+                timings.begin(path, url.query)
                 self._bin = _str(q, "fmt") == "bin"
                 if path == "/api/stream":
                     return self._stream(q)
@@ -514,7 +525,9 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                                        "stream": {"available": feed.live is not None and hub is not None,
                                                   **(hub.info() if hub is not None else {})},
                                        "liveset": liveset.status() if liveset is not None else None,
-                                       "additions": hooks["additions"].available})
+                                       "additions": hooks["additions"].available,
+                                       "timing": {**timings.info(),
+                                                  "stalls": monitor.info() if monitor is not None else None}})
                 if path == "/api/pricedata/additions":
                     s = hooks["additions"].summary(fresh=True)
                     return self._json({**s, "busy": hooks["additions"].busy_text(s)})
@@ -634,6 +647,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 url = urlsplit(self.path)
                 path = url.path
                 requests.add(path)
+                timings.begin(path, url.query)
                 body = self._body()
                 if path == "/api/setup-review":
                     name = setup_name(_str(parse_qs(url.query), "name", ""))
@@ -703,6 +717,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                 url = urlsplit(self.path)
                 path = url.path
                 requests.add(path)
+                timings.begin(path, url.query)
                 if path == "/api/pages":
                     return self._json(self._upload_page(parse_qs(url.query)))
                 body = self._body()
@@ -770,6 +785,7 @@ def make_handler(feed: feeds.PriceDataFeed, ws: Workspace, port_ref: list, store
                     raise HttpError(403, "cross-origin writes are refused")
                 path = urlsplit(self.path).path
                 requests.add(path)
+                timings.begin(path)
                 if path.startswith("/api/alerts/"):
                     store.delete(path.rsplit("/", 1)[1])
                     return self._json({"ok": True})
@@ -799,6 +815,9 @@ class ChartLabServer(ThreadingHTTPServer):
         hub = getattr(self, "hub", None)
         if hub is not None:
             hub.stop()
+        mon = getattr(self, "stall_monitor", None)
+        if mon is not None:
+            mon.stop()
         super().server_close()
 
     def handle_error(self, request, client_address):
@@ -839,13 +858,17 @@ def make_server(port: int = DEFAULT_PORT, *, root=None, workspace=None, feed=Non
         liveset = watchlists.LiveSetKeeper(live, wanted, held)
     hub = stream.LiveHub(feed, store, engine, liveset)   # started by the first stream (live mode only)
     requests = RequestCount()
+    slow = timing.SlowLog(ws.path / "logs" / "slow.jsonl")       # round 7: slow requests and process stalls
+    timings = timing.Timings(slow)
+    monitor = timing.StallMonitor(timings, slow)
     srv = ChartLabServer(("127.0.0.1", port), make_handler(feed, ws, port_ref, store, engine, hooks, watch, liveset,
-                                                           hub, requests))
+                                                           hub, requests, timings, monitor))
     port_ref[0] = srv.server_address[1]
     engine.link_base = f"http://127.0.0.1:{port_ref[0]}/"     # each message links to the chart at its bar
     srv.daemon_threads = True
     srv.feed, srv.workspace, srv.alert_store, srv.alert_engine, srv.hooks = feed, ws, store, engine, hooks
     srv.watchlists, srv.liveset, srv.hub, srv.requests = watch, liveset, hub, requests
+    srv.timings, srv.stall_monitor = timings, monitor
     if alert_engine:
         engine.start()
     if liveset is not None and keep_live_set:

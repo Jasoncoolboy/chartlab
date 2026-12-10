@@ -17,27 +17,13 @@
     <div class="grp" id="tfQuick"></div>
     <button class="tb" id="tfMore" title="Every timeframe, or type one: 90, 4h, 2d, 3w, 3mn, 1y (or type a digit on a chart)">&#9662;</button>
     <span class="sep"></span>
-    <div class="grp seg" id="styleSeg" title="Chart style">
-      <button class="tb" data-style="candles" title="Candles">Candles</button>
-      <button class="tb" data-style="bars" title="OHLC bars">Bars</button>
-      <button class="tb" data-style="hollow" title="Hollow candles">Hollow</button>
-      <button class="tb" data-style="heikin" title="Heikin Ashi">HA</button>
-      <button class="tb" data-style="line" title="Line: closes only">Line</button>
-      <button class="tb" data-style="area" title="Area">Area</button>
+    <div class="grp seg" id="styleSeg" title="Chart type">
+      <button class="tb ic" data-style="candles" title="Candles"></button>
+      <button class="tb ic" data-style="line" title="Line: closes only"></button>
+      <button class="tb ic more" id="styleMore" title="More chart types: bars, hollow candles, Heikin Ashi, area"></button>
     </div>
     <button class="tb" id="btnInd" title="Indicators (/)">Indicators</button>
     <button class="tb" id="btnView" title="Show / hide: grid, drawings, indicators, sessions, levels, alerts, trades, watermark, legend">View</button>
-    <span class="sep"></span>
-    <div class="grp seg" id="scaleSeg" title="Price scale">
-      <button class="tb" data-scale="0">Lin</button>
-      <button class="tb" data-scale="1">Log</button>
-      <button class="tb" data-scale="2">%</button>
-    </div>
-    <span class="sep"></span>
-    <div class="grp seg" id="tzSeg" title="Display time zone (the data is UTC)">
-      <button class="tb" data-tz="MYT">MYT</button>
-      <button class="tb" data-tz="UTC">UTC</button>
-    </div>
     <span class="flex"></span>
     <button class="tb" id="btnAlert" title="New alert on the active symbol (Alt+A)">&#128276; Alert</button>
     <button class="tb" id="btnLayout" title="Charts on this screen">Layout</button>
@@ -49,7 +35,7 @@
     <button class="tb" id="btnShot" title="Screenshot of the active chart (PNG)">&#128247;</button>
     <button class="tb" id="btnWindow" title="Open another synced window (second screen)">New window</button>
     <button class="tb" id="btnFocus" title="Focus mode: only the charts (Shift+F; Esc leaves)">&#9974;</button>
-    <button class="tb" id="btnSettings" title="Chart settings: theme, colours, grid, crosshair, sessions, levels, data">&#9881;</button>
+    <button class="tb" id="btnSettings" title="Chart settings: theme, colours, price scale (Lin / Log / %), time zone (MYT / UTC), grid, crosshair, sessions, levels, data">&#9881;</button>
     <button class="tb" id="btnHelp" title="Keys and notes">?</button>
   </header>
   <div id="focusHot" title="Show the top bar"></div>
@@ -61,6 +47,7 @@
     <div id="favBar" class="hide"></div>
     <div id="grid"></div>
     <aside id="side">
+      <div id="sideGrip" title="Drag to resize the panel (double-click: back to 260 px)"></div>
       <div class="tabs">
         <button class="tab" data-side="watch">Watchlist</button>
         <button class="tab" data-side="setups">Setups</button>

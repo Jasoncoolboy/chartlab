@@ -107,9 +107,10 @@ class Round5FixesPageTest(unittest.TestCase):
         self.b.eval("WS.setLayout('2')")
         self.idle()
         self.assertTrue(self.b.eval("WS.state().sync.inds === true"), "Sync > Indicators & chart type is on by default")
-        # the real buttons: the chart-type bar and the scale bar act on the active chart, sync carries it
+        # the real buttons: the chart-type icon acts on the active chart, sync carries it; the scale (round 7: in
+        # Settings and the chart menu, no longer on the top bar) is set for every chart of the window
         self.b.eval("document.querySelector(\"#styleSeg button[data-style='line']\").click()")
-        self.b.eval("document.querySelector(\"#scaleSeg button[data-scale='1']\").click()")
+        self.b.eval("WS.chartMenuAt(300, 200); document.querySelector('#pop .scalerow button[data-scale=\"1\"]').click()")
         self.b.eval("WS.addIndicator('BB')")
         self.idle()
         for k, c in enumerate(self.cells()):
