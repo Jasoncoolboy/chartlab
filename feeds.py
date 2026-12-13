@@ -35,7 +35,9 @@ NATIVE = tuple(pricedata.TIMEFRAMES)
 BUILT = tuple(pricedata.BUILT_RULES)
 ORDER = ("M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
          "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN", "MN3", "MN6", "Y1", "Y2", "Y3")
-GROUPS = (("Minutes", ORDER[:11]), ("Hours", ORDER[11:18]), ("Days", ("D1",)), ("Weeks", ("W1",)),
+GROUPS = (("Minutes", ORDER[:11]), ("Hours", ORDER[11:18]),
+          ("H4 on another broker's day", tuple(timeframes.VARIANT_BASE + "@" + k for k in timeframes.VARIANTS)),
+          ("Days", ("D1",)), ("Weeks", ("W1",)),
           ("Months", ("MN", "MN3", "MN6")), ("Years", ("Y1", "Y2", "Y3")))
 SECONDS = {**pricedata.PERIOD_SEC, **pricedata.BUILT_SEC, "W1": 7 * 86400, "MN": 31 * 86400}
 # Any other timeframe (round 5): typed or searched (M7, H5, D2, W2, MN4, ...), built from priceData's M1 / D1 / W1 / MN
@@ -288,6 +290,12 @@ class PriceDataFeed:
         days, MN = the next month's 1st, any other timeframe its true bin end, incl. a day's shorter last bar)."""
         symbol, tf = self._check(symbol, tf)
         arr = np.atleast_1d(np.asarray(t, dtype=np.int64))
+        clk = timeframes.variant(tf)[1]
+        if clk is not None:              # an H4 variant: on UTC itself (exact where FTMO's server clock repeats an hour)
+            ends = pricedata.clocks_module().utc_ends(pd.DatetimeIndex(pd.to_datetime(arr, unit="s")),
+                                                      timeframes.VARIANT_BASE, timeframes.VARIANTS[clk][0])
+            out = (ends.asi8 // 1_000_000_000).astype(np.int64)
+            return out if np.ndim(t) else int(out[0])
         server = sources.utc_to_ftmo_server(pd.DatetimeIndex(pd.to_datetime(arr, unit="s")))
         wk = self.weekends(symbol)
         ends = pd.DatetimeIndex([pricedata.bin_end(x, tf, wk) for x in server])
@@ -341,7 +349,7 @@ class PriceDataFeed:
                 fr = base
             else:
                 ext = ext.copy()
-                ext.index = pd.DatetimeIndex(sources.ftmo_server_to_utc(ext.index), name=ext.index.name)
+                ext.index = pd.DatetimeIndex(pricedata.label_utc(ext.index, tf), name=ext.index.name)
                 ext = ext[ext.index > _ts(base.t[-1])]
                 fr = base.extended(ext) if len(ext) else base
             with self._lock:
@@ -579,7 +587,7 @@ class PriceDataFeed:
             lab = server.floor(f"{SECONDS[tf]}s")   # every intraday rule divides a day: server midnight grid
         else:
             lab = timeframes.labels(server, tf, weekends)
-        utc = sources.ftmo_server_to_utc(pd.DatetimeIndex(lab))
+        utc = pricedata.label_utc(pd.DatetimeIndex(lab), tf)
         sec = pd.DatetimeIndex(utc).asi8 // 1_000_000_000
         return sec if raw else sec.tolist()
 

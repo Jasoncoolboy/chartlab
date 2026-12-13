@@ -323,15 +323,35 @@
   var TF_LIMIT = { M: 1439, H: 23, D: 365, W: 104, MN: 120, Y: 10 };
   var TF_NAME = { M: "minute", H: "hour", D: "day", W: "week", MN: "month", Y: "year" };
   var TF_NATIVE = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN"];
-  /** "MN3" -> ["MN", 3] (MT5-style names; MN alone is one month), or null. */
+  // H4 on another broker's day (2026-12-13; mirrors timeframes.VARIANTS, whose bins are priceData's price_data/clocks.py):
+  // "H4@UTC" etc. Plain H4 is FTMO's own (17:00 New York). `start`: the day's start, seconds after the zone's midnight.
+  var TF_VARIANT_BASE = "H4";
+  var TF_VARIANTS = {
+    UTC: { tz: "UTC", start: 0, menu: "UTC / MYT grid", name: "UTC day (bars open 00:00, 04:00 ... MYT): Dukascopy, Binance, Exness" },
+    EU: { tz: "Europe/Athens", start: 0, menu: "XM (EU DST)", name: "EU day: 00:00 GMT+2 / +3 on the EU DST dates (XM)" },
+    CME: { tz: "America/Chicago", start: 17 * 3600, menu: "CME (17:00 Chicago)", name: "CME day: 17:00 Chicago" }
+  };
+  /** "H4@UTC" -> ["H4", "UTC"]; a name without "@" -> [name, null]. No check (tfCanonical checks). */
+  function tfVariant(tf) {
+    var s = String(tf || "").trim().toUpperCase(), i = s.indexOf("@");
+    return i < 0 ? [s, null] : [s.slice(0, i), s.slice(i + 1)];
+  }
+  /** "MN3" -> ["MN", 3] (MT5-style names; MN alone is one month), or null. An H4 variant splits as H4. */
   function tfSplit(tf) {
-    var s = String(tf || "").trim().toUpperCase();
+    var s = tfVariant(tf)[0];
     if (s === "MN") return ["MN", 1];
     var m = /^(MN|M|H|D|W|Y)(\d{1,4})$/.exec(s);
     return m ? [m[1], +m[2]] : null;
   }
   /** The one name of a timeframe (M60 -> H1, H24 -> D1, MN12 -> Y1, MN1 -> MN), or null when it is not one. */
   function tfCanonical(tf) {
+    var v = tfVariant(tf);
+    if (v[1] !== null) {                       // H4@UTC, H4@EU, H4@CME; H4@FTMO and H4@ are plain H4; nothing else
+      var b = tfCanonical(v[0]);
+      if (!b) return null;
+      if (v[1] === "" || v[1] === "FTMO") return b;
+      return b === TF_VARIANT_BASE && TF_VARIANTS[v[1]] ? b + "@" + v[1] : null;
+    }
     var p = tfSplit(tf); if (!p) return null;
     var u = p[0], n = p[1];
     if (n < 1) return null;
@@ -360,8 +380,8 @@
   }
   function tfLabel(tf) {
     var c = tfCanonical(tf); if (!c) return String(tf);
-    var p = tfSplit(c);
-    return p[1] + " " + TF_NAME[p[0]] + (p[1] !== 1 ? "s" : "");
+    var p = tfSplit(c), v = tfVariant(c)[1];
+    return p[1] + " " + TF_NAME[p[0]] + (p[1] !== 1 ? "s" : "") + (v ? " on the " + TF_VARIANTS[v].name : "");
   }
   /** Nominal seconds (a month 30 days, a year 365): paging and the time axis only. */
   function tfSeconds(tf) {
@@ -373,12 +393,27 @@
    *  Y<n> n years. null for D<n> with n > 1 (trading days: the page does not count holidays). */
   function barEnd(t, tf) {
     var c = tfCanonical(tf), p = c && tfSplit(c); if (!p) return null;
+    var v = tfVariant(c)[1];
+    if (v) return clockBarEnd(t, TF_VARIANTS[v], p[1] * 3600);
     var u = p[0], n = p[1], off = serverOffset(t), s = t + off, e;
     if (u === "M" || u === "H") { var day = Math.floor(s / 86400) * 86400; e = Math.min(s + n * (u === "M" ? 60 : 3600), day + 86400); }
     else if (u === "D") { if (n !== 1) return null; e = Math.floor(s / 86400) * 86400 + 86400; }
     else if (u === "W") e = s + n * 7 * 86400;
     else { var d = new Date(s * 1000), months = u === "MN" ? n : 12 * n; e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1) / 1000; }
     return e - serverOffset(e - off);
+  }
+  /** UTC of the wall-clock time `w` (seconds, read as if UTC) in zone `tz`. An hour the autumn switch repeats reads as
+   *  its first (summer) pass and a skipped spring hour as an hour later, as priceData's clocks._wall_to_utc. */
+  function wallSecToUtc(tz, w) {
+    var a = zoneOffset(tz, w - 43200), b = zoneOffset(tz, w + 43200), best = null;
+    [a, b].forEach(function (o) { var u = w - o; if (zoneOffset(tz, u) === o && (best === null || u < best)) best = u; });
+    return best !== null ? best : w + 3600 - Math.max(a, b);
+  }
+  /** The UTC end of the `step`-second bar opening at UTC `t` on clock `ck` ({tz, start}): the bins are cut on the
+   *  clock's own wall time from its day start (priceData clocks.bin_ends). */
+  function clockBarEnd(t, ck, step) {
+    var w = t + zoneOffset(ck.tz, t) - ck.start;
+    return wallSecToUtc(ck.tz, Math.floor(w / step) * step + step + ck.start);
   }
   /** "1:02:03" / "4:59" / "2d 03:00" for a countdown of `sec` seconds. */
   function fmtCountdown(sec) {
@@ -620,6 +655,7 @@
     wma: wma, stdev: stdev, bb: bb, rsi: rsi, macd: macd, atr: atr, trueRange: trueRange, highest: highest, lowest: lowest,
     donchian: donchian, stoch: stoch, heikinAshi: heikinAshi, INDICATORS: INDICATORS, Folder: Folder,
     lastAtOrBefore: lastAtOrBefore, snapBar: snapBar, decodeBin: decodeBin, tfSplit: tfSplit, tfCanonical: tfCanonical,
+    tfVariant: tfVariant, TF_VARIANTS: TF_VARIANTS, TF_VARIANT_BASE: TF_VARIANT_BASE, wallSecToUtc: wallSecToUtc,
     tfParse: tfParse, tfLabel: tfLabel, tfSeconds: tfSeconds, TF_NATIVE: TF_NATIVE, barEnd: barEnd, fmtCountdown: fmtCountdown,
     RANGES: RANGES, rangeFor: rangeFor, symbolSearch: symbolSearch, lowerBound: lowerBound, zoneOffset: zoneOffset, wallToUtc: wallToUtc,
     serverOffset: serverOffset, periodEnd: periodEnd, SESSIONS: SESSIONS, sessionWindows: sessionWindows,

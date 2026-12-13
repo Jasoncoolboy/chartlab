@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-13
+
+The H4 broker-day switch. Owner, 2026-12-13: "clocks i dont mind using only myt, just the h4 needs to have switch to
+display the other variants". Why H4 differs between platforms, and which provider cuts its day where: priceData
+`docs/SOURCES.md`.
+
+### Added
+- **H4 on another broker's day**, next to FTMO's own `H4` (its day starts 17:00 New York):
+  * `H4@UTC`: the UTC day of Dukascopy, Binance and Exness. Its bars open at 00:00, 04:00, 08:00 ... MYT.
+  * `H4@EU`: XM's day, 00:00 GMT+2 / +3 on the EU DST dates. It equals FTMO's H4 except in the weeks the US and
+    EU DST dates disagree.
+  * `H4@CME`: the CME day, 17:00 Chicago.
+  * Built from priceData's clean M1 by priceData's `price_data/clocks.py`. ChartLab keeps no copy of the clock
+    rule; priceData PR #14 adds the UTC-level `utc_starts` / `utc_ends` it uses.
+- **The H4 day selector.** On H4 a selector beside the H4 button offers FTMO (17:00 NY), UTC / MYT grid,
+  XM (EU DST) and CME (17:00 Chicago). The H4 button then names the variant.
+  * The timeframe menu lists the variants in a group of their own.
+  * The time axis keeps its zone (MYT by default): only the bars change.
+- **Everything a timeframe does works on the variants:** paging, live bars and the forming bar, replay, the
+  countdown, the data window and alerts.
+  * A static export carries priceData's native timeframes only, and lists a variant as skipped, as it does M7.
+- **Names.** `timeframes.canonical("h4@utc")` is `H4@UTC` (`M240@utc` too). `H4@FTMO` and `H4@` are plain `H4`.
+  Any other base or clock is refused by name. core.js `tfCanonical` follows the same rule.
+- `pricedata.clocks_module()` (priceData's clocks, or None before 2026-12-13) and `pricedata.label_utc()`.
+
+### Fixed (before release)
+- BTCUSD's `H4@EU` / `H4@CME` bar of 06:00Z on the US autumn Sunday (one a year) showed at 05:00Z.
+  * Cause: FTMO's server clock repeats 08:00-08:59 that day, and a label there converts to its first pass.
+  * `label_utc` now reads such a label on the pass that lies on its clock's grid. Only one can, since the two passes
+    are an hour apart.
+  * `bar_end` of a variant works on UTC itself.
+
+### Tests
+- `tests/test_h4_clocks.py` (13). Each check carries a planted control that fails:
+  * the names, in Python and core.js;
+  * the frames equal priceData `load(..., clock=...)` bar for bar on EURUSD, XAUUSD and BTCUSD (control: another
+    clock differs). The times differ only on BTCUSD's five repeated-hour bars, each an hour later;
+  * every bar opens on its clock's grid, on EURUSD, BTCUSD and GER40. Control: FTMO's H4 is on neither the UTC nor
+    the CME grid, and is off the EU grid exactly in the DST-mismatch weeks;
+  * plain H4 is unchanged;
+  * replay bins put every minute in the bar that holds it, across the repeated hour too;
+  * `bar_end` closes each bar where its clock does (3 / 4 / 5 h); core.js `barEnd` agrees on all 59,647 bars
+    (control: another clock's rule disagrees on every one);
+  * a cut at a Friday close shows complete bins only, each equal to the uncut fold; the live bars equal the uncut
+    fold; the forming bar folds its bin;
+  * the page in headless Edge: the selector switches the chart to each variant's bars.
+- `test_timeframes.py` `test_bin_heads_hold_the_part_before_the_window` picked its window as "50 days of M1 back".
+  With priceData ending 2026-12-11 that start fell 11 hours into a quarter, leaving a 667-minute MN3 head where it
+  asserts weeks; it failed on `main` too. The window now starts 45 days into that quarter, on any data end.
+- Whole suite: 513 tests, about 15 minutes.
+
 ## [0.20.0] - 2026-12-10
 
 Round 8 (`docs/ROUND8_PLAN.md`). Owner, 2026-12-10 evening: "when i draw something make sure to add the timeframe it

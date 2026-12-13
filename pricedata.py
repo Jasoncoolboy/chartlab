@@ -272,6 +272,32 @@ def jobs_module(root: str | Path | None = None):
     return _submodule(root, "jobs")
 
 
+def clocks_module(root: str | Path | None = None):
+    """priceData's bar clocks (``price_data/clocks.py``: H4 / D1 on another broker's day), or None for an older
+    priceData (before 2026-12-13)."""
+    return _submodule(root, "clocks")
+
+
+def label_utc(index, tf: str) -> pd.DatetimeIndex:
+    """UTC of the server-clock bar labels ``index`` of the canonical timeframe ``tf`` (``sources.ftmo_server_to_utc``).
+
+    An H4 variant (``H4@EU``, ...): a label in the hour FTMO's server clock repeats (08:00-08:59 server on the US
+    autumn Sunday names two UTC hours; the conversion takes the first) is read on the pass that puts it on its clock's
+    grid (priceData ``clocks.utc_starts``; the two passes are an hour apart, so only one can be). Without it BTCUSD's
+    H4@EU / H4@CME bar of 06:00Z showed at 05:00Z once a year."""
+    utc = pd.DatetimeIndex(sources.ftmo_server_to_utc(pd.DatetimeIndex(index)))
+    base, clk = timeframes.variant(tf)
+    if clk is None or not len(utc):
+        return utc
+    mod, name = clocks_module(), timeframes.VARIANTS[clk][0]
+    off = mod.utc_starts(utc, base, name) != utc
+    if not off.any():
+        return utc
+    later = utc + pd.Timedelta(hours=1)
+    fix = off & (mod.utc_starts(later, base, name) == later)
+    return pd.DatetimeIndex(later.where(fix, utc))
+
+
 def broker_names(root: str | Path | None = None) -> dict:
     """priceData name -> FTMO name for every symbol priceData holds (``US30`` -> ``US30.cash``): its registry, or the
     package's ``BROKER_SYMBOL`` for an older priceData."""
@@ -563,7 +589,7 @@ def _m1_build(m1_server: pd.DataFrame, tf: str, start=None, end=None, clock: str
     if clock == "utc":
         first, last = sources.ftmo_server_to_utc(pd.DatetimeIndex([out.attrs["m1_first"], out.attrs["m1_last"]]))
         conv = out.copy()
-        conv.index = pd.DatetimeIndex(sources.ftmo_server_to_utc(out.index), name=out.index.name)
+        conv.index = pd.DatetimeIndex(label_utc(out.index, tf), name=out.index.name)
         conv = conv.sort_index(kind="stable")
         conv, merged = sources._merge_stamps(conv)
         conv.attrs = {"source": SOURCE, "clock": "UTC", "bars": "m1", "m1_first": first, "m1_last": last,
