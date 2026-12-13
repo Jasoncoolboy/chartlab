@@ -70,6 +70,16 @@ only to a terminal 20 s old (MetaTrader5's `initialize` holds the GIL while a te
 caught 5.7 s and 2.4 s) and keeps `integrity` honest after a reopen. Each page test draws on its own symbol: drawings
 are per symbol across windows.
 
+The H4 broker-day switch (2026-12-13, v0.21.0; owner: "clocks i dont mind using only myt, just the h4 needs to have
+switch to display the other variants"):
+* `H4@UTC` (Dukascopy, Binance, Exness), `H4@EU` (XM) and `H4@CME` beside FTMO's own `H4`. The clock rides in the
+  timeframe name.
+* The bins come from priceData's `price_data/clocks.py` (`pricedata.clocks_module()`), never a copy.
+* `pricedata.label_utc` places a bar that opens in the hour FTMO's server clock repeats (the US autumn Sunday) on its
+  grid; `bar_end` of a variant works on UTC.
+* On H4 the top bar shows a day selector (`#h4Day`, desk.js). The display clock does not change.
+* Tests: `tests/test_h4_clocks.py`.
+
 ## ⛔⛔ FTMO bars and costs come from priceData ONLY (owner rule, 2026-09-26)
 
 ✅ **SWITCHED 2026-09-27** (priceData `todo.md` project #9; released as **v0.4.0**, pushed with tags). Tests 166 → 184

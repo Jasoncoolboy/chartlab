@@ -300,7 +300,11 @@ class FeedTimeframesTest(unittest.TestCase):
 
     def test_bin_heads_hold_the_part_before_the_window(self):
         fr1 = self.fd.frame("EURUSD", "M1")
-        a = int(fr1.t[-60 * 24 * 50])                                          # a window starting mid-quarter
+        # a window starting mid-quarter on any data end: 45 days into the quarter holding the M1 bar 50 days of bars
+        # back (that bar alone fell 11 hours into a quarter with priceData ending 2026-12-11: 667 minutes of head)
+        back = pd.Timestamp(int(fr1.t[-60 * 24 * 50]), unit="s")
+        q0 = pd.Timestamp(year=back.year, month=(back.month - 1) // 3 * 3 + 1, day=1)
+        a = int(fr1.t[np.searchsorted(fr1.t, int((q0 + pd.Timedelta(days=45)).value // 10**9))])
         out = self.fd.bins("EURUSD", ["M7", "D1", "MN3", "Y1"], a, a + 10 * 86400)
         first = out["t"][0]
         for tf in ("MN3", "Y1"):

@@ -17,7 +17,9 @@ Bins sit on FIXED anchors, so paging in history or adding pre-clean years never 
 * ``Y<n>``: years divisible by n (Y2 on even years, Y3 on 2022, 2025, ...).
 
 A bar is labelled with its bin's FIRST instant (as MT5 does), on the server clock; ``feeds`` converts to UTC.
-Pure functions on pandas indexes: no I/O, no priceData import.
+Pure functions on pandas indexes: no I/O. One exception (2026-12-13): an H4 VARIANT (``H4@UTC``, ``H4@EU``, ``H4@CME``)
+is H4 cut on another broker's or provider's day; its bins come from priceData's ``price_data/clocks.py`` (the one
+implementation, proven there to rebuild FTMO's own H4 bar for bar), imported only when such a name is used.
 """
 from __future__ import annotations
 
@@ -40,9 +42,38 @@ class TimeframeError(ValueError):
     """A timeframe name that cannot be read or is out of range."""
 
 
+# H4 on another broker's day (owner 2026-12-13: "the h4 needs to have switch to display the other variants"). The name
+# carries the clock after "@"; plain H4 is FTMO's own (17:00 New York). Who uses which: priceData docs/SOURCES.md.
+VARIANT_BASE = "H4"
+VARIANTS = {
+    "UTC": ("utc", "00:00 UTC = 08:00 MYT: Dukascopy, Binance, Exness"),
+    "EU": ("eu", "00:00 GMT+2 / +3 on the EU DST dates: XM"),
+    "CME": ("cme", "17:00 Chicago: CME futures"),
+}
+
+
+def variant(tf: str) -> tuple:
+    """``"H4@UTC"`` -> ``("H4", "UTC")``; a name without "@" -> ``(name, None)``. No check (``canonical`` checks)."""
+    base, sep, clk = str(tf or "").strip().upper().partition("@")
+    return base, (clk if sep else None)
+
+
+def _clock(tf: str):
+    """(priceData's clocks module, its clock name) for a canonical H4 variant; None for any other timeframe."""
+    base, clk = variant(tf)
+    if clk is None:
+        return None
+    from . import pricedata                                    # here, not at import: pricedata imports this module
+    mod = pricedata.clocks_module()
+    if mod is None:
+        raise TimeframeError(f"{tf}: H4 on another broker's day needs priceData's price_data/clocks.py (2026-12-13)")
+    return mod, VARIANTS[clk][0]
+
+
 def split(tf: str) -> tuple:
-    """``"MN3"`` -> ``("MN", 3)``, ``"MN"`` -> ``("MN", 1)``; names only (see ``parse`` for typed text)."""
-    raw = str(tf or "").strip().upper()
+    """``"MN3"`` -> ``("MN", 3)``, ``"MN"`` -> ``("MN", 1)``; names only (see ``parse`` for typed text). An H4 variant
+    splits as H4 (``"H4@UTC"`` -> ``("H", 4)``)."""
+    raw = str(tf or "").strip().upper().partition("@")[0]
     if raw == "MN":
         return "MN", 1
     m = re.fullmatch(r"(MN|M|H|D|W|Y)(\d{1,4})", raw)
@@ -56,7 +87,17 @@ def split(tf: str) -> tuple:
 
 def canonical(tf: str) -> str:
     """The one name of a timeframe: ``M60`` -> ``H1``, ``H24`` -> ``D1``, ``MN12`` -> ``Y1``, ``M240`` -> ``H4``,
-    ``MN1`` -> ``MN`` (priceData's and MT5's name for one month). core.js ``tfCanonical`` is the same rule."""
+    ``MN1`` -> ``MN`` (priceData's and MT5's name for one month). core.js ``tfCanonical`` is the same rule.
+    An H4 variant: ``h4@utc`` -> ``H4@UTC``, ``H4@FTMO`` / ``H4@`` -> ``H4``; any other base or clock is refused."""
+    base, clk = variant(tf)
+    if clk is not None:
+        b = canonical(base)
+        if clk in ("", "FTMO"):
+            return b
+        if b != VARIANT_BASE or clk not in VARIANTS:
+            raise TimeframeError(f"{tf!r}: only {VARIANT_BASE} has broker variants "
+                                 f"({', '.join(VARIANT_BASE + '@' + k for k in VARIANTS)})")
+        return f"{b}@{clk}"
     unit, n = split(tf)
     if unit == "M" and n % 60 == 0:
         unit, n = "H", n // 60
@@ -144,11 +185,15 @@ def _days(index: pd.DatetimeIndex) -> np.ndarray:
 
 def labels(index: pd.DatetimeIndex, tf: str, weekends: bool = False) -> pd.DatetimeIndex:
     """The bin label (server clock) of each server-clock bar open in ``index``. ``weekends``: the symbol trades at
-    weekends (calendar days for ``D<n>``). Vectorised; reads each bar's own time only."""
+    weekends (calendar days for ``D<n>``). Vectorised; reads each bar's own time only. An H4 variant: its clock's bins
+    (priceData ``clocks.bin_starts``)."""
     unit, n = split(canonical(tf))
     idx = pd.DatetimeIndex(index)
     if not len(idx):
         return idx
+    ck = _clock(canonical(tf))
+    if ck is not None:
+        return pd.DatetimeIndex(ck[0].bin_starts(idx, VARIANT_BASE, ck[1]), name=idx.name)
     if unit in ("M", "H"):
         p = np.int64(n * (60 if unit == "M" else 3600) * 1_000_000_000)
         day = idx.normalize()
@@ -179,9 +224,12 @@ def labels(index: pd.DatetimeIndex, tf: str, weekends: bool = False) -> pd.Datet
 def end(lab, tf: str, weekends: bool = False) -> pd.Timestamp:
     """Where the bin opening at ``lab`` ends (server clock): minutes / hours at the next step or the next midnight,
     whichever is first; ``D<n>`` at the midnight after its n-th trading day; ``W<n>`` n weeks; ``MN<n>`` n months;
-    ``Y<n>`` n years."""
+    ``Y<n>`` n years. An H4 variant: four hours on its own clock (an hour more or less across its DST switch)."""
     unit, n = split(canonical(tf))
     t = pd.Timestamp(lab)
+    ck = _clock(canonical(tf))
+    if ck is not None:
+        return pd.Timestamp(ck[0].bin_ends(pd.DatetimeIndex([t]), VARIANT_BASE, ck[1])[0])
     if unit in ("M", "H"):
         step = pd.Timedelta(seconds=n * (60 if unit == "M" else 3600))
         return min(t + step, t.normalize() + pd.Timedelta(days=1))
@@ -221,6 +269,9 @@ def ends(index: pd.DatetimeIndex, tf: str, weekends: bool = False) -> pd.Datetim
     """``end`` of every label in ``index`` (vectorised for minutes / hours: 260,000 M7 bins in milliseconds)."""
     unit, n = split(canonical(tf))
     idx = pd.DatetimeIndex(index)
+    ck = _clock(canonical(tf))
+    if ck is not None:
+        return pd.DatetimeIndex(ck[0].bin_ends(idx, VARIANT_BASE, ck[1])) if len(idx) else idx
     if unit in ("M", "H"):
         step = np.int64(n * (60 if unit == "M" else 3600) * 1_000_000_000)
         nxt_day = idx.normalize().asi8 + np.int64(86400 * 1_000_000_000)

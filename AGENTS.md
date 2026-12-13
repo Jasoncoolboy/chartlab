@@ -26,7 +26,7 @@ Rules:
 
 Resume:
 ```bash
-python -m unittest discover -s tests          # 472 pass, about 11 minutes
+python -m unittest discover -s tests          # 513 pass (v0.21.0), about 15 minutes
 python run.py serve --open                    # the workstation; --live with the FTMO terminal open
 ```
 The owner starts it from the desktop shortcut **ChartLab** (`scripts\ChartLab.ps1`). A test of the launcher uses

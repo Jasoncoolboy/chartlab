@@ -3,6 +3,31 @@
 Start here, then `README.md`. Older handovers: `docs/history/NEXT-SESSION_history.md` (workstation rounds 1-2, v0.4.x,
 September); the finished September to-do list: `docs/history/todo_2026-09.md`.
 
+## START HERE: the H4 broker-day switch (2026-12-13) - v0.21.0, branch `h4-broker-clocks`
+
+Owner 2026-12-13 (priceData session): "yes build the bar clock switch ... clocks i dont mind using only myt, just the h4
+needs to have switch to display the other variants". So: the display clock stays MYT; ONLY H4 gets variants; charts.
+Why H4 differs between platforms and who uses which day: priceData `docs/SOURCES.md` (priceData PR #13).
+
+Plan:
+- [x] `timeframes.py`: H4 variants `H4@UTC` (Dukascopy, Binance, Exness; = the MYT 00:00 grid), `H4@EU` (XM),
+  `H4@CME`; `canonical` / `split` / `labels` / `end` / `ends` learn them; the clock math is priceData's
+  `price_data/clocks.py` (`pricedata.clocks_module()`), never a second copy. Everything that folds a built timeframe
+  (the M1 build, the live tail, the forming bar, alert bins, bar end) then works through the existing paths.
+- [x] `feeds.GROUPS`: a group "H4 on another broker's day" in the timeframe menu.
+- [x] Page: core.js `tfCanonical` / `tfSplit` / `tfLabel` / `barEnd` learn the suffix; the top bar shows an H4 day
+  selector (FTMO NY 17:00 · UTC / MYT 00:00 · XM EU · CME) while the chart is on H4; H4 stays highlighted.
+- [x] Found on the way: FTMO's server clock repeats 08:00-08:59 on the US autumn Sunday, so BTCUSD's H4@EU / H4@CME
+  bar of 06:00Z read back as 05:00Z (5 bars, 2022-26). priceData `clocks.utc_starts` / `utc_ends` (priceData PR, branch
+  `clocks-utc-bins`) give the true UTC open; `pricedata.label_utc` reads such a label on its grid's pass; `bar_end`
+  works on UTC.
+- [x] Tests (`tests/test_h4_clocks.py`, 13 pass) + node: a variant's bars open on its grid on the UTC axis; `H4@UTC` equals
+  priceData `load(..., clock="utc")` bar for bar; the live splice equals the uncut fold; the forming bar holds its whole
+  bin; `bar_end` / `bin_open` on the clock; a planted wrong clock fails. Page: the selector switches and draws.
+- [x] Full suite: 513 run, 512 pass; the 1 failure (`test_bin_heads_hold_the_part_before_the_window`, MN3) was
+  date-dependent and failed on `main` too: fixed (a window 45 days into a quarter), file re-run 33 pass. CHANGELOG,
+  version 0.21.0, PR, merge.
+
 ## START HERE: round 8 (2026-12-10 evening) - COMPLETE (v0.20.0, PR #26; priceData PR #11). Plan: `docs/ROUND8_PLAN.md`
 
 Owner: the timeframe a drawing was drawn on; line opacity and line on / off (fill only / line only); "Add to priceData"
@@ -502,7 +527,7 @@ allowed for the test.
 
 ```bash
 cd C:\personalCode\tradingProjects\chartlab
-python -m unittest discover -s tests                       # 472 tests (v0.17.0, 2026-12-09): 11 min 0 s (Edge for the page tests)
+python -m unittest discover -s tests                       # 513 tests (v0.21.0, 2026-12-13): 15 min 24 s (Edge for the page tests)
 python -m unittest chartlab.tests.test_live_feed           # from C:\personalCode\tradingProjects: 13, about 40 s
 python run.py serve --live --port 8799 --workspace <scratch folder>   # a real check without the owner's channels
 ```

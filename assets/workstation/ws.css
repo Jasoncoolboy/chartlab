@@ -217,6 +217,7 @@ button.tb.sell{background:#e91e63;color:#fff;flex:1}
 #mBody .lnk,.lnk{color:var(--acc);cursor:pointer;text-decoration:underline}
 /* round 5 Phase 3: the desk (desk.js) */
 #tfQuick button.tb.nf{font-style:italic;opacity:.8}
+#tfQuick select.h4day{max-width:150px;padding:1px 2px;font-size:12px;margin:0 4px 0 1px}
 #pop .tfrow .tfb{display:inline-flex;align-items:center}
 #pop .tfrow .tfb .star{color:var(--muted);cursor:pointer;font-size:11px;padding:0 3px 0 0}
 #pop .tfrow .tfb .star.on,#pop .tfrow .tfb .star:hover{color:#f7c948}

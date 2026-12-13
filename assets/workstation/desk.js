@@ -49,17 +49,36 @@
       X.hidePop(); c.setTF(tf);
       return true;
     };
-    /** The top bar's timeframe buttons: the favourites (by length), and the current one when it is not a favourite. */
+    /** The top bar's timeframe buttons: the favourites (by length), and the current one when it is not a favourite.
+     *  On H4 (2026-12-13) the H4 button carries the day it is cut on and a selector beside it switches between FTMO's
+     *  own H4 and the other brokers' (``H4@UTC`` ...): the display clock does not change. */
     D.paintTfBar = function (c) {
       var q = $("tfQuick"); q.innerHTML = "";
+      var cur = c.cfg.tf, v = C.tfVariant(cur), onH4 = v[0] === C.TF_VARIANT_BASE;
       var list = D.favs().filter(function (tf) { return allowed(c.cfg.symbol, tf); });
-      if (list.indexOf(c.cfg.tf) < 0) list = list.concat([c.cfg.tf]);
+      if (list.indexOf(cur) < 0 && !(onH4 && list.indexOf(C.TF_VARIANT_BASE) >= 0)) list = list.concat([cur]);
       list.sort(bySeconds).forEach(function (tf) {
-        var b = el("button", "tb" + (tf === c.cfg.tf ? " on" : "") + (D.isFav(tf) ? "" : " nf"), esc(tf));
-        b.title = C.tfLabel(tf) + (D.isFav(tf) ? "" : " (not a favourite: ☆ in the timeframe menu)");
+        var mine = tf === cur || (onH4 && tf === C.TF_VARIANT_BASE && list.indexOf(cur) < 0);
+        var b = el("button", "tb" + (mine ? " on" : "") + (D.isFav(tf) ? "" : " nf"), esc(mine ? cur : tf));
+        b.title = C.tfLabel(mine ? cur : tf) + (D.isFav(tf) ? "" : " (not a favourite: ☆ in the timeframe menu)");
         b.dataset.tf = tf; b.onclick = function () { D.pickTF(tf); }; q.appendChild(b);
+        if (mine && onH4) q.appendChild(h4DaySelect(c, cur));
       });
     };
+    /** The H4 day selector: FTMO (17:00 New York, MT5's own H4) or another broker's / provider's day. */
+    function h4DaySelect(c, cur) {
+      var s = el("select", "h4day", ""), base = C.TF_VARIANT_BASE;
+      s.id = "h4Day";
+      s.title = "Which day the H4 bars are cut on (the time axis stays " + (X.S().tz || "MYT") + ")";
+      var opts = [[base, "FTMO (17:00 NY)", "FTMO's own H4: the day starts 17:00 New York (MT5)"]].concat(Object.keys(C.TF_VARIANTS).map(function (k) {
+        return [base + "@" + k, C.TF_VARIANTS[k].menu, C.TF_VARIANTS[k].name]; }));
+      opts.forEach(function (o) {
+        var x = document.createElement("option"); x.value = o[0]; x.textContent = o[1]; x.title = o[2];
+        if (o[0] === cur) x.selected = true; s.appendChild(x);
+      });
+      s.onchange = function () { D.pickTF(s.value); };
+      return s;
+    }
     /** A minutes / hours period that does not divide the day: its last bar of each day is shorter (bins restart at
      *  server midnight, as MT5's do). */
     function shortNote(tf) {
@@ -214,7 +233,7 @@
       var b = $("stCount");
       if (b) {
         b.classList.toggle("hide", !out || X.S().show.countdown === false);
-        if (out) { b.textContent = "⏱ " + out.tf + " " + out.text; b.title = "Time left in the forming " + C.tfLabel(out.tf) + " bar (FTMO server clock)"; }
+        if (out) { b.textContent = "⏱ " + out.tf + " " + out.text; b.title = "Time left in the forming " + C.tfLabel(out.tf) + " bar" + (C.tfVariant(out.tf)[1] ? "" : " (FTMO server clock)"); }
       }
       return out;
     };
